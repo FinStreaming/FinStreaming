@@ -3,7 +3,6 @@ name: FinStreaming AI PR Review
 on:
   pull_request_target:
     types: [opened, synchronize, reopened, ready_for_review]
-    # Add paths-ignore only if you intentionally want to skip documentation-only PRs.
 
 permissions:
   contents: read
@@ -19,14 +18,12 @@ jobs:
     name: FinStreaming AI Code Review
     runs-on: ubuntu-latest
     if: github.event.pull_request.draft == false
-    timeout-minutes: 10
+    timeout-minutes: 25
 
     steps:
-      # IMPORTANT SECURITY RULE:
-      # pull_request_target runs with trusted base-repository permissions.
-      # Checkout only the default/base branch. Never checkout the PR head,
-      # install its dependencies, or execute any code from the PR.
-      - name: Checkout trusted reviewer scripts
+      # SECURITY: checkout only trusted default-branch reviewer code.
+      # Never checkout the PR head, install PR dependencies, or execute PR code.
+      - name: Checkout trusted reviewer
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event.repository.default_branch }}
@@ -36,20 +33,27 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: "pip"
 
-      - name: Install static analysis tools
+      - name: Install pinned reviewer tools
         run: |
-          python -m pip install --disable-pip-version-check ruff bandit
+          python -m pip install --disable-pip-version-check -r tools/pr_review/requirements.txt
 
-      - name: Review pull request and publish report
+      - name: Run FinStreaming AI review
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-          GEMINI_MODEL: gemini-3.8-flash
-          REVIEW_GUIDE_PATH: FINSTREAM_REVIEW_GUIDE.md
+
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-3.8-flash' }}
+
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          OPENROUTER_MODEL: ${{ vars.OPENROUTER_MODEL || 'openrouter/free' }}
+
+          AI_TIMEOUT_SECONDS: "150"
+          AI_RETRIES: "1"
           MAX_REVIEW_FILES: "40"
-          MAX_DIFF_CHARS: "90000"
+          MAX_DIFF_CHARS: "70000"
         run: |
-          python tools/pr_review/review_pr.py
+          python -m tools.pr_review.review_pr
