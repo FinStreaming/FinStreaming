@@ -1,4 +1,2 @@
-# The reviewer uses Python's standard library for GitHub and AI API calls.
-# These tools perform static analysis only; PR code is never executed.
-ruff==0.14.10
+ruff==0.14.5
 bandit==1.8.6

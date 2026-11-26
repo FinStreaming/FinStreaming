@@ -1,117 +1,103 @@
-"""Run non-executing static analyzers against PR source downloaded as data."""
+"""Run Ruff and Bandit against fetched Python source as static data only."""
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Any
 
 from .schemas import normalize_finding
 
 
-PYTHON_SUFFIXES = {".py", ".pyi"}
-
-
-def _run(command: list[str], timeout: int = 90) -> tuple[int, str, str]:
-    try:
-        result = subprocess.run(
-            command, capture_output=True, text=True, timeout=timeout, check=False
-        )
-        return result.returncode, result.stdout, result.stderr
-    except (subprocess.TimeoutExpired, FileNotFoundError) as exc:
-        return 127, "", str(exc)
-
-
-def analyze_python_files(github, changed_files: list[dict[str, Any]], head_sha: str) -> tuple[list[dict[str, Any]], list[str]]:
-    findings: list[dict[str, Any]] = []
+def analyze_python_files(client, files: list[dict], head_sha: str) -> tuple[list[dict], list[str]]:
+    findings: list[dict] = []
     statuses: list[str] = []
     python_files = [
-        f for f in changed_files
-        if Path(f.get("filename", "")).suffix.lower() in PYTHON_SUFFIXES
+        f for f in files
+        if str(f.get("filename", "")).endswith(".py")
         and f.get("status") != "removed"
-    ]
+    ][:40]
+
     if not python_files:
-        return findings, ["Python static analysis: skipped (no changed Python files)."]
+        return findings, ["Ruff: skipped (no changed Python files).",
+                          "Bandit: skipped (no changed Python files)."]
 
-    with tempfile.TemporaryDirectory(prefix="finstream-pr-review-") as tmp:
-        temp_to_repo: dict[str, str] = {}
-        local_paths: list[str] = []
-
+    with tempfile.TemporaryDirectory(prefix="finstream-pr-static-") as temp:
+        root = Path(temp)
+        written = []
         for index, item in enumerate(python_files):
-            repo_path = item["filename"]
-            content = github.get_file_at_ref(repo_path, head_sha)
-            if content is None:
-                statuses.append(f"Source retrieval: skipped {repo_path} (binary, too large, or unavailable).")
+            rel = Path(str(item["filename"]))
+            if rel.is_absolute() or ".." in rel.parts:
                 continue
-            suffix = Path(repo_path).suffix.lower() or ".py"
-            local = Path(tmp) / f"source_{index}{suffix}"
-            local.write_bytes(content)
-            temp_to_repo[str(local)] = repo_path
-            local_paths.append(str(local))
-
-        if not local_paths:
-            return findings, statuses + ["Ruff/Bandit: skipped (no source files could be retrieved)."]
-
-        code, stdout, stderr = _run(["ruff", "check", "--output-format", "json", *local_paths])
-        if code in (0, 1):
             try:
-                for issue in json.loads(stdout or "[]"):
-                    local_path = str(Path(issue.get("filename", "")).resolve())
-                    repo_path = temp_to_repo.get(local_path)
-                    if not repo_path:
-                        continue
-                    finding = normalize_finding({
-                        "title": f"Ruff {issue.get('code', 'finding')}: {issue.get('message', 'Lint issue')}",
-                        "file": repo_path,
-                        "line": issue.get("location", {}).get("row"),
-                        "severity": "LOW",
-                        "category": "Maintainability",
-                        "confidence": "HIGH",
-                        "problem": issue.get("message", "Static lint finding."),
-                        "impact": "May reduce consistency or maintainability; assess whether it affects correctness.",
-                        "recommendation": issue.get("message", "Apply the corresponding Ruff fix."),
-                        "evidence": issue.get("code", ""),
-                    }, source="Ruff")
-                    if finding:
-                        findings.append(finding)
-            except (json.JSONDecodeError, TypeError):
-                statuses.append("Ruff: completed, but its JSON output could not be parsed.")
-            statuses.append(f"Ruff: completed ({sum(1 for x in findings if x['source'] == 'Ruff')} findings).")
-        else:
-            statuses.append(f"Ruff: unavailable/failed ({stderr[:300]}).")
+                content = client.get_file_at_ref(str(item["filename"]), head_sha)
+                if content is None:
+                    continue
+                target = root / f"file_{index}" / rel.name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(content)
+                written.append((target, str(item["filename"])))
+            except Exception:
+                continue
 
-        code, stdout, stderr = _run(["bandit", "-f", "json", *local_paths])
-        if code in (0, 1):
+        if not written:
+            return findings, ["Ruff: skipped (changed source could not be fetched).",
+                              "Bandit: skipped (changed source could not be fetched)."]
+
+        paths = [str(path) for path, _ in written]
+        mapping = {str(path): original for path, original in written}
+
+        try:
+            proc = subprocess.run(
+                ["ruff", "check", "--output-format", "json", *paths],
+                capture_output=True, text=True, timeout=60, check=False,
+            )
+            data = json.loads(proc.stdout or "[]")
+            for issue in data if isinstance(data, list) else []:
+                filename = mapping.get(issue.get("filename", ""), "")
+                location = issue.get("location", {})
+                finding = normalize_finding({
+                    "title": f"{issue.get('code', 'RUFF')}: {issue.get('message', 'Lint issue')}",
+                    "file": filename, "line": location.get("row", 0),
+                    "severity": "LOW", "category": "Maintainability",
+                    "confidence": "HIGH", "problem": issue.get("message", ""),
+                    "impact": "Static lint finding; assess whether it affects correctness or maintainability.",
+                    "recommendation": "Apply the Ruff fix or update the code intentionally.",
+                    "evidence": issue.get("code", ""),
+                }, source="Ruff")
+                if finding:
+                    findings.append(finding)
+            statuses.append(f"Ruff: completed ({len(data) if isinstance(data, list) else 0} findings).")
+        except Exception as exc:
+            statuses.append(f"Ruff: unavailable ({str(exc)[:250]}).")
+
+        try:
+            proc = subprocess.run(
+                ["bandit", "-f", "json", "-q", *paths],
+                capture_output=True, text=True, timeout=60, check=False,
+            )
             try:
-                parsed = json.loads(stdout or "{}")
-                for issue in parsed.get("results", []):
-                    local_path = str(Path(issue.get("filename", "")).resolve())
-                    repo_path = temp_to_repo.get(local_path)
-                    if not repo_path:
-                        continue
-                    severity = str(issue.get("issue_severity", "LOW")).upper()
-                    if severity not in {"CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"}:
-                        severity = "MEDIUM"
-                    finding = normalize_finding({
-                        "title": f"Bandit {issue.get('test_id', '')}: {issue.get('test_name', 'Security finding')}",
-                        "file": repo_path,
-                        "line": issue.get("line_number"),
-                        "severity": severity,
-                        "category": "Security",
-                        "confidence": str(issue.get("issue_confidence", "MEDIUM")).upper(),
-                        "problem": issue.get("issue_text", "Potential security issue."),
-                        "impact": "Potential security weakness identified by static analysis; validate exploitability.",
-                        "recommendation": f"Review {issue.get('test_id', '')} and apply the recommended secure coding pattern.",
-                        "evidence": issue.get("code", ""),
-                    }, source="Bandit")
-                    if finding:
-                        findings.append(finding)
-                statuses.append(f"Bandit: completed ({sum(1 for x in findings if x['source'] == 'Bandit')} findings).")
-            except (json.JSONDecodeError, TypeError):
-                statuses.append("Bandit: completed, but its JSON output could not be parsed.")
-        else:
-            statuses.append(f"Bandit: unavailable/failed ({stderr[:300]}).")
+                data = json.loads(proc.stdout or "{}")
+            except json.JSONDecodeError:
+                data = {}
+            issues = data.get("results", []) if isinstance(data, dict) else []
+            for issue in issues:
+                filename = mapping.get(issue.get("filename", ""), "")
+                severity_map = {"HIGH": "HIGH", "MEDIUM": "MEDIUM", "LOW": "LOW"}
+                finding = normalize_finding({
+                    "title": f"{issue.get('test_id', 'BANDIT')}: {issue.get('test_name', 'Security finding')}",
+                    "file": filename, "line": issue.get("line_number", 0),
+                    "severity": severity_map.get(str(issue.get("issue_severity", "MEDIUM")).upper(), "MEDIUM"),
+                    "category": "Security", "confidence": str(issue.get("issue_confidence", "MEDIUM")).upper(),
+                    "problem": issue.get("issue_text", ""),
+                    "impact": "Potential security weakness detected by Bandit static analysis.",
+                    "recommendation": "Review the flagged code and apply the mitigation recommended by Bandit.",
+                    "evidence": issue.get("code", ""),
+                }, source="Bandit")
+                if finding:
+                    findings.append(finding)
+            statuses.append(f"Bandit: completed ({len(issues)} findings).")
+        except Exception as exc:
+            statuses.append(f"Bandit: unavailable ({str(exc)[:250]}).")
 
     return findings, statuses

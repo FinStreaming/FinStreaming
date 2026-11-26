@@ -1,131 +1,77 @@
-"""Markdown report generation and inline-comment preparation."""
+"""Markdown report rendering for pull-request comments."""
 from __future__ import annotations
 
 from collections import Counter
-from typing import Any
 
-MARKER = "<!-- finstream-ai-review-v2 -->"
-ORDER = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"]
+MARKER = "<!-- FINSTREAMING_AI_PR_REVIEW -->"
 
 
-def deduplicate(findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    seen = set()
-    result = []
-    for item in findings:
-        key = (
-            item.get("file", "").lower(),
-            item.get("line"),
-            item.get("title", "").lower(),
-        )
-        if key not in seen:
-            seen.add(key)
-            result.append(item)
-    return sorted(
-        result,
-        key=lambda x: (ORDER.index(x.get("severity", "MEDIUM")) if x.get("severity") in ORDER else 9,
-                       x.get("file", ""), x.get("line") or 0),
-    )
+def render_report(pr: dict, findings: list[dict], ai_result: dict | None,
+                  provider: str, static_status: list[str], provider_errors: list[str]) -> str:
+    counts = Counter(f.get("severity", "INFO") for f in findings)
+    if ai_result:
+        assessment = ai_result.get("overall_assessment", "NEEDS_HUMAN_REVIEW")
+        summary = ai_result.get("summary", "AI review completed.")
+        strengths = ai_result.get("strengths", [])
+        tests = ai_result.get("test_recommendations", [])
+        ai_status = f"Completed using **{provider}**."
+    else:
+        assessment = "NEEDS_HUMAN_REVIEW" if findings else "AI_REVIEW_UNAVAILABLE"
+        summary = "AI analysis did not complete. Static analysis results are shown; this is not an AI-approved review."
+        strengths, tests = [], []
+        ai_status = "Unavailable; static analysis only."
 
-
-def build_report(
-    pr: dict[str, Any],
-    findings: list[dict[str, Any]],
-    ai_result: dict[str, Any] | None,
-    provider: str,
-    provider_errors: list[str],
-    static_status: list[str],
-    diff_truncated: bool,
-    files_reviewed: int,
-) -> str:
-    counts = Counter(f.get("severity", "MEDIUM") for f in findings)
-    assessment = (ai_result or {}).get("overall_assessment", "NEEDS_HUMAN_REVIEW")
-    if counts["CRITICAL"] or counts["HIGH"]:
-        assessment = "CHANGES_RECOMMENDED"
-    elif not ai_result:
-        assessment = "NEEDS_HUMAN_REVIEW"
-
-    title = pr.get("title", "Pull request")
-    summary = (ai_result or {}).get("summary") or (
-        "AI review was unavailable. Static analysis results are shown; human review is required."
-    )
     lines = [
-        MARKER,
-        "# FinStreaming AI Code Review",
-        "",
-        f"**PR:** #{pr.get('number')} — {title}",
-        f"**Assessment:** `{assessment}`",
-        f"**AI provider:** {provider}",
-        f"**Files inspected:** {files_reviewed}",
-        "",
-        "## PR summary",
-        summary,
-        "",
+        MARKER, "# FinStreaming AI Code Review", "",
+        f"**PR:** #{pr.get('number')} · {pr.get('title', '')}",
+        f"**Verdict:** `{assessment}`", "",
+        "## PR summary", summary, "",
+        f"**AI review:** {ai_status}", "",
         "## Findings",
-        "",
-        "| Severity | Count |",
-        "|---|---:|",
+        "| Severity | Count |", "|---|---:|",
     ]
-    for severity in ORDER:
-        lines.append(f"| {severity.title()} | {counts[severity]} |")
+    for severity in ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"):
+        lines.append(f"| {severity.title()} | {counts.get(severity, 0)} |")
+    lines.append("")
+
     if not findings:
-        lines += ["", "No actionable findings were produced by the configured analyzers."]
-    for index, item in enumerate(findings, 1):
-        location = f"`{item['file']}`" + (f":{item['line']}" if item.get("line") else "")
-        lines += [
-            "",
-            f"### {index}. [{item.get('severity')}] {item.get('title')}",
-            "",
-            f"- **Location:** {location}",
-            f"- **Category:** {item.get('category', 'General')}",
-            f"- **Source:** {item.get('source', 'AI')}",
-            f"- **Confidence:** {item.get('confidence', 'MEDIUM')}",
-            f"- **Problem:** {item.get('problem', '')}",
-        ]
-        if item.get("evidence"):
-            lines.append(f"- **Evidence:** `{item['evidence'][:350]}`")
-        if item.get("impact"):
-            lines.append(f"- **Impact:** {item['impact']}")
-        if item.get("recommendation"):
-            lines.append(f"- **Recommended fix:** {item['recommendation']}")
-        if item.get("code_example"):
-            lines += ["", "```python", item["code_example"][:2500], "```"]
+        lines.append("No actionable findings were produced by the available analyzers.")
+        lines.append("")
+    else:
+        for index, item in enumerate(findings, 1):
+            location = f"`{item['file']}`" + (f":`{item['line']}`" if item.get("line") else "")
+            lines += [
+                f"### {index}. [{item['severity']}] {item['title']}",
+                f"- **Category:** {item.get('category', 'Correctness')}",
+                f"- **Location:** {location}",
+                f"- **Source:** {item.get('source', 'AI')}",
+                f"- **Confidence:** {item.get('confidence', 'MEDIUM')}",
+                f"- **Problem:** {item.get('problem') or 'See evidence and recommendation.'}",
+                f"- **Impact:** {item.get('impact') or 'Requires reviewer assessment.'}",
+                f"- **Recommended fix:** {item.get('recommendation') or 'Investigate and correct the issue.'}",
+            ]
+            if item.get("evidence"):
+                lines.append(f"- **Evidence:** `{item['evidence'][:400]}`")
+            if item.get("code_example"):
+                lines += ["", "**Suggested code:**", "```", item["code_example"][:1500], "```"]
+            lines.append("")
 
-    strengths = (ai_result or {}).get("strengths", [])
-    tests = (ai_result or {}).get("test_recommendations", [])
-    lines += ["", "## Positive observations"]
-    lines += [f"- {x}" for x in strengths[:10]] if strengths else ["- No AI observations available."]
-    lines += ["", "## Recommended tests"]
-    lines += [f"- {x}" for x in tests[:15]] if tests else ["- No additional test recommendations returned."]
+    if strengths:
+        lines += ["## Strengths"] + [f"- {x}" for x in strengths[:10]] + [""]
+    if tests:
+        lines += ["## Recommended tests"] + [f"- {x}" for x in tests[:15]] + [""]
 
-    lines += ["", "## Static analysis"]
-    lines += [f"- {x}" for x in static_status] if static_status else ["- No static analysis results."]
-    lines += ["", "## Limitations"]
-    if diff_truncated:
-        lines.append("- The diff exceeded the configured review limit; only the leading portion was sent to the AI provider.")
-    lines.append("- PR source was inspected as data. This privileged workflow did not execute PR code or run the PR's test suite.")
+    lines += ["## Static analysis", *[f"- {x}" for x in static_status], ""]
     if provider_errors:
-        lines.append("- AI provider errors:")
-        lines += [f"  - `{x[:500]}`" for x in provider_errors[:6]]
-    if not ai_result:
+        lines += ["## AI provider diagnostics"]
+        lines += [f"- `{error[:500]}`" for error in provider_errors[:6]]
         lines.append("- AI analysis did not complete; this is not an AI-approved review.")
-    lines += ["", "---", "_Generated by FinStreaming AI PR Reviewer V2._"]
-    report = "\n".join(lines)
-    return report[:60000]
+        lines.append("")
 
-
-def make_inline_comments(findings: list[dict[str, Any]], changed_lines: dict[str, set[int]]) -> list[dict[str, Any]]:
-    comments = []
-    for item in findings:
-        path = item.get("file")
-        line = item.get("line")
-        if not path or not line or line not in changed_lines.get(path, set()):
-            continue
-        body = (
-            f"<!-- finstream-ai-inline-v2:{path}:{line}:{item.get('title')} -->\n"
-            f"**[{item.get('severity')}] {item.get('title')}**\n\n"
-            f"{item.get('problem')}\n\n"
-            f"**Impact:** {item.get('impact') or 'See the full PR report.'}\n\n"
-            f"**Recommended fix:** {item.get('recommendation') or 'Review and address this finding.'}"
-        )
-        comments.append({"path": path, "line": line, "side": "RIGHT", "body": body[:6000]})
-    return comments[:30]
+    lines += [
+        "---",
+        "_PR source was inspected as data. The privileged workflow did not execute PR code or run the PR's test suite._",
+        "",
+        "_Generated by FinStreaming AI PR Reviewer._",
+    ]
+    return "\n".join(lines)

@@ -1,108 +1,82 @@
-"""Entry point for the FinStreaming GitHub Actions PR reviewer."""
+"""Orchestrate PR retrieval, AI/static analysis, and report publication."""
 from __future__ import annotations
 
-import json
 import os
 import sys
-from pathlib import Path
 
-from tools.pr_review.ai_orchestrator import review_with_fallback
-from tools.pr_review.diff_parser import changed_lines_from_patch, extract_patch_context
-from tools.pr_review.github_client import GitHubAPIError, GitHubClient
-from tools.pr_review.report_generator import MARKER, build_report, deduplicate, make_inline_comments
-from tools.pr_review.static_analyzer import analyze_python_files
+from .ai_orchestrator import review_with_fallback
+from .diff_parser import added_line_numbers, build_diff
+from .github_client import GitHubClient
+from .report_generator import MARKER, render_report
+from .schemas import finding_key, normalize_finding
+from .static_analyzer import analyze_python_files
+
+
+def _merge_findings(ai_findings: list[dict], static_findings: list[dict],
+                    changed_files: set[str], added_lines: dict[str, set[int]]) -> list[dict]:
+    merged = []
+    seen = set()
+    for finding in ai_findings + static_findings:
+        if finding.get("file") not in changed_files:
+            continue
+        line = finding.get("line", 0)
+        # AI findings must point to a line introduced in this PR. Static tools
+        # may flag context lines, so retain their valid file/line locations.
+        if finding.get("source") not in {"Ruff", "Bandit"} and line:
+            allowed = added_lines.get(finding["file"], set())
+            if allowed and line not in allowed:
+                continue
+        key = finding_key(finding)
+        if key in seen:
+            continue
+        seen.add(key)
+        merged.append(finding)
+    order = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3, "INFO": 4}
+    return sorted(merged, key=lambda f: (order.get(f.get("severity"), 5), f.get("file", ""), f.get("line", 0)))
 
 
 def main() -> int:
-    token = os.getenv("GH_TOKEN") or os.getenv("GITHUB_TOKEN")
-    repository = os.getenv("GITHUB_REPOSITORY")
-    pr_number = os.getenv("PR_NUMBER")
-    if not all((token, repository, pr_number)):
-        print("Missing GH_TOKEN/GITHUB_TOKEN, GITHUB_REPOSITORY, or PR_NUMBER.", file=sys.stderr)
+    token = os.getenv("GH_TOKEN", "").strip()
+    repository = os.getenv("GITHUB_REPOSITORY", "").strip()
+    pr_number = int(os.getenv("PR_NUMBER", "0"))
+    if not pr_number:
+        print("PR_NUMBER is required.", file=sys.stderr)
         return 2
 
-    try:
-        number = int(pr_number)
-        github = GitHubClient(token, repository)
-        pr = github.get_pull(number)
-        head_sha = pr["head"]["sha"]
-        max_files = int(os.getenv("MAX_REVIEW_FILES", "40"))
-        max_diff_chars = int(os.getenv("MAX_DIFF_CHARS", "70000"))
-
-        changed_files = github.get_pull_files(number, limit=max(max_files, 1))
-        diff_text, diff_truncated = extract_patch_context(changed_files, max_diff_chars)
-        changed_lines = {
-            item["filename"]: changed_lines_from_patch(item.get("patch"))
-            for item in changed_files
-        }
-
-        static_findings, static_status = analyze_python_files(github, changed_files, head_sha)
-
-        pr_context = (
-            f"Repository: {repository}\n"
-            f"PR number: {number}\n"
-            f"Title: {pr.get('title', '')}\n"
-            f"Base branch: {pr.get('base', {}).get('ref', '')}\n"
-            f"Head branch: {pr.get('head', {}).get('ref', '')}\n"
-            f"Description:\n{(pr.get('body') or '')[:5000]}\n"
-        )
-        ai_result, provider, provider_errors = review_with_fallback(diff_text, pr_context)
-
-        ai_findings = (ai_result or {}).get("findings", [])
-        valid_paths = {f["filename"] for f in changed_files}
-        # Do not allow model-generated comments against files outside this PR.
-        ai_findings = [f for f in ai_findings if f.get("file") in valid_paths]
-        findings = deduplicate(static_findings + ai_findings)
-
-        report = build_report(
-            pr=pr,
-            findings=findings,
-            ai_result=ai_result,
-            provider=provider,
-            provider_errors=provider_errors,
-            static_status=static_status,
-            diff_truncated=diff_truncated,
-            files_reviewed=len(changed_files),
-        )
-
-        # Publish the summary first so a failure in inline review does not erase the report.
-        github.upsert_report_comment(number, report, MARKER)
-
-        inline_comments = make_inline_comments(findings, changed_lines)
-        if inline_comments:
-            try:
-                prior = github.get_review_comments(number)
-                existing_markers = {
-                    comment.get("body", "").split("-->", 1)[0] + "-->"
-                    for comment in prior
-                    if "<!-- finstream-ai-inline-v2:" in comment.get("body", "")
-                }
-                inline_comments = [
-                    comment for comment in inline_comments
-                    if comment["body"].split("-->", 1)[0] + "-->" not in existing_markers
-                ]
-                if inline_comments:
-                    github.create_inline_review(number, head_sha, inline_comments)
-                    print(f"Published {len(inline_comments)} new inline review comments.")
-                else:
-                    print("No new inline comments; matching findings already have review comments.")
-            except GitHubAPIError as exc:
-                print(f"Inline comments could not be published; summary report remains available: {exc}")
-
-        print(json.dumps({
-            "repository": repository,
-            "pull_request": number,
-            "ai_provider": provider,
-            "ai_available": ai_result is not None,
-            "finding_count": len(findings),
-            "inline_comment_count": len(inline_comments),
-            "diff_truncated": diff_truncated,
-        }, indent=2))
+    client = GitHubClient(token, repository)
+    pr = client.get_pull(pr_number)
+    max_files = max(1, min(100, int(os.getenv("MAX_REVIEW_FILES", "40"))))
+    files = client.get_pull_files(pr_number, limit=max_files)
+    if not files:
+        print("No changed files found; nothing to review.")
         return 0
 
-    except (GitHubAPIError, KeyError, ValueError, OSError) as exc:
-        print(f"PR review failed: {exc}", file=sys.stderr)
-        return 1
+    changed_files = {str(item.get("filename", "")) for item in files}
+    added_lines = {
+        str(item.get("filename", "")): added_line_numbers(item.get("patch"))
+        for item in files
+    }
+    diff = build_diff(files, max_chars=max(5000, int(os.getenv("MAX_DIFF_CHARS", "70000"))))
+    context = (
+        f"Repository: {repository}\nPR number: {pr_number}\n"
+        f"Title: {pr.get('title', '')}\nDescription: {pr.get('body') or '(none)'}\n"
+        f"Base: {pr.get('base', {}).get('ref', '')}\n"
+        f"Head SHA: {pr.get('head', {}).get('sha', '')}\n"
+        f"Changed files: {', '.join(sorted(changed_files))}"
+    )
+
+    ai_result, provider, provider_errors = review_with_fallback(diff, context)
+    ai_findings = ai_result.get("findings", []) if ai_result else []
+    static_findings, static_status = analyze_python_files(
+        client, files, pr.get("head", {}).get("sha", "")
+    )
+    findings = _merge_findings(ai_findings, static_findings, changed_files, added_lines)
+    body = render_report(pr, findings, ai_result, provider, static_status, provider_errors)
+    client.upsert_report_comment(pr_number, body, MARKER)
+
+    print(f"Published FinStreaming review for PR #{pr_number}.")
+    print(f"AI provider: {provider}; findings: {len(findings)}.")
+    return 0
 
 
 if __name__ == "__main__":
