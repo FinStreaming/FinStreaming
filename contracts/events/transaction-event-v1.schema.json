@@ -1,0 +1,127 @@
+{
+  "$defs": {
+    "EventType": {
+      "enum": [
+        "PAYMENT_INITIATED",
+        "PAYMENT_AUTHORIZED",
+        "PAYMENT_DECLINED",
+        "PAYMENT_CAPTURED",
+        "PAYMENT_SETTLED",
+        "REFUND_INITIATED",
+        "PAYMENT_REFUNDED"
+      ],
+      "title": "EventType",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "event_id": {
+      "description": "Unique event identifier",
+      "format": "uuid",
+      "title": "Event Id",
+      "type": "string"
+    },
+    "transaction_id": {
+      "description": "Common ID across lifecycle",
+      "format": "uuid",
+      "title": "Transaction Id",
+      "type": "string"
+    },
+    "event_type": {
+      "$ref": "#/$defs/EventType",
+      "description": "Event category"
+    },
+    "event_sequence": {
+      "description": "Sequence number must be greater than or equal to 1",
+      "minimum": 1,
+      "title": "Event Sequence",
+      "type": "integer"
+    },
+    "occurred_at": {
+      "description": "Event time in UTC, must be timezone-aware",
+      "format": "date-time",
+      "title": "Occurred At",
+      "type": "string"
+    },
+    "amount_minor": {
+      "description": "Amount in minor units must be non-negative",
+      "minimum": 0,
+      "title": "Amount Minor",
+      "type": "integer"
+    },
+    "currency": {
+      "description": "Currency code must be a 3-letter ISO code",
+      "maxLength": 3,
+      "minLength": 3,
+      "pattern": "^[A-Z]{3}$",
+      "title": "Currency",
+      "type": "string"
+    },
+    "customer_ref": {
+      "description": "Synthetic customer reference",
+      "title": "Customer Ref",
+      "type": "string"
+    },
+    "merchant_ref": {
+      "description": "Synthetic merchant reference",
+      "title": "Merchant Ref",
+      "type": "string"
+    },
+    "source_system": {
+      "default": "payment-simulator",
+      "description": "Origin of event",
+      "title": "Source System",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "enum": [
+        1
+      ],
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "correlation_id": {
+      "anyOf": [
+        {
+          "format": "uuid",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Links related processing events",
+      "title": "Correlation Id"
+    },
+    "idempotency_key": {
+      "anyOf": [
+        {
+          "format": "uuid",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Helps prevent duplicate processing",
+      "title": "Idempotency Key"
+    }
+  },
+  "required": [
+    "transaction_id",
+    "event_type",
+    "event_sequence",
+    "occurred_at",
+    "amount_minor",
+    "currency",
+    "customer_ref",
+    "merchant_ref"
+  ],
+  "title": "TransactionEvent",
+  "type": "object"
+}
