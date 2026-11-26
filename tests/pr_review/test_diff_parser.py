@@ -1,30 +1,29 @@
-import unittest
-
-from tools.pr_review.diff_parser import changed_lines_from_patch, extract_patch_context
+from tools.pr_review.diff_parser import added_line_numbers, build_diff
 
 
-class DiffParserTests(unittest.TestCase):
-    def test_tracks_added_and_modified_lines(self):
-        patch = """@@ -1,3 +1,4 @@
- one
--two
-+two changed
-+three
- four"""
-        self.assertEqual(changed_lines_from_patch(patch), {2, 3})
-
-    def test_deleted_lines_do_not_count(self):
-        patch = """@@ -10,2 +10,1 @@
- keep
--remove"""
-        self.assertEqual(changed_lines_from_patch(patch), set())
-
-    def test_context_truncation(self):
-        files = [{"filename": "a.py", "patch": "+" + ("x" * 1000)}]
-        text, truncated = extract_patch_context(files, max_chars=400)
-        self.assertTrue(truncated)
-        self.assertLessEqual(len(text), 500)
+def test_added_line_numbers_tracks_new_file_lines():
+    patch = """@@ -1,2 +1,3 @@
+ context
+-old
++new
++another
+"""
+    assert added_line_numbers(patch) == {2, 3}
 
 
-if __name__ == "__main__":
-    unittest.main()
+def test_added_line_numbers_multiple_hunks():
+    patch = """@@ -1 +1,2 @@
+ a
++b
+@@ -10,2 +11,3 @@
+ c
++d
+ e
+"""
+    assert added_line_numbers(patch) == {2, 12}
+
+
+def test_build_diff_contains_filename_and_patch():
+    result = build_diff([{"filename": "src/a.py", "patch": "@@ -1 +1 @@\n-old\n+new"}])
+    assert "FILE: src/a.py" in result
+    assert "+new" in result

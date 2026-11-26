@@ -3,6 +3,12 @@ name: FinStreaming AI PR Review
 on:
   pull_request_target:
     types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: "Pull request number to review"
+        required: true
+        type: number
 
 permissions:
   contents: read
@@ -10,19 +16,19 @@ permissions:
   issues: write
 
 concurrency:
-  group: finstream-ai-review-${{ github.event.pull_request.number }}
+  group: finstream-ai-review-${{ github.event.pull_request.number || inputs.pr_number }}
   cancel-in-progress: true
 
 jobs:
   ai-review:
     name: FinStreaming AI Code Review
     runs-on: ubuntu-latest
-    if: github.event.pull_request.draft == false
-    timeout-minutes: 25
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.draft == false
+    timeout-minutes: 20
 
     steps:
-      # SECURITY: checkout only trusted default-branch reviewer code.
-      # Never checkout the PR head, install PR dependencies, or execute PR code.
+      # pull_request_target is privileged. Only trusted default-branch code is checked out.
+      # PR source is fetched through the GitHub API and treated as data; it is never executed.
       - name: Checkout trusted reviewer
         uses: actions/checkout@v4
         with:
@@ -33,25 +39,21 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-          cache: "pip"
 
-      - name: Install pinned reviewer tools
+      - name: Install reviewer tools
         run: |
           python -m pip install --disable-pip-version-check -r tools/pr_review/requirements.txt
 
-      - name: Run FinStreaming AI review
+      - name: Run FinStreaming PR review
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-3.8-flash' }}
-
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-2.5-flash' }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           OPENROUTER_MODEL: ${{ vars.OPENROUTER_MODEL || 'openrouter/free' }}
-
-          AI_TIMEOUT_SECONDS: "150"
+          AI_TIMEOUT_SECONDS: "90"
           AI_RETRIES: "1"
           MAX_REVIEW_FILES: "40"
           MAX_DIFF_CHARS: "70000"
