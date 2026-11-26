@@ -10,7 +10,16 @@ def render_report(pr: dict, findings: list[dict], ai_result: dict | None,
                   provider: str, static_status: list[str], provider_errors: list[str]) -> str:
     counts = Counter(f.get("severity", "INFO") for f in findings)
     if ai_result:
-        assessment = ai_result.get("overall_assessment", "NEEDS_HUMAN_REVIEW")
+        valid_assessments = {
+            "SAFE_TO_MERGE",
+            "CHANGES_RECOMMENDED",
+            "NEEDS_HUMAN_REVIEW",
+        }
+
+        assessment = ai_result.get("overall_assessment")
+
+        if assessment not in valid_assessments:
+            assessment = "NEEDS_HUMAN_REVIEW"
         summary = ai_result.get("summary", "AI review completed.")
         strengths = ai_result.get("strengths", [])
         tests = ai_result.get("test_recommendations", [])

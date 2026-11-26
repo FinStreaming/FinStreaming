@@ -8,6 +8,7 @@ on:
       - synchronize
       - reopened
       - ready_for_review
+      - review_requested
 
 permissions:
   contents: read
@@ -19,32 +20,44 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  pr-agent-review:
+  pr-agent:
     name: PR Agent AI Review
     runs-on: ubuntu-latest
-    if: github.event.pull_request.draft == false
-    timeout-minutes: 25
+    timeout-minutes: 10
 
     steps:
-      - name: Run PR Agent
+      - name: Run PR-Agent
         uses: the-pr-agent/pr-agent@v0.50.0
 
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-          # Primary AI: Gemini
-          config.model: "gemini/gemini-3.8-flash"
-          GOOGLE_AI_STUDIO.GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          # Primary: Groq
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
 
-          # Fallback AI: OpenRouter
-          config.fallback_models: '["openrouter/free"]'
+          # Fallback: OpenRouter
           openrouter__key: ${{ secrets.OPENROUTER_API_KEY }}
 
-          # Retry configuration
-          config.num_retries: "1"
+          # Final fallback: Gemini
+          GOOGLE_AI_STUDIO.GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+
+          # Primary model
+          config.model: groq/openai/gpt-oss-120b
+
+          # Independent provider fallbacks
+          config.fallback_models: '["openrouter/nvidia/nemotron-3-ultra-550b-a55b:free","gemini/gemini-3.8-flash"]'
+
+          # Don't waste retries on exhausted daily quotas
+          config.num_retries: "0"
+
+          # Request timeout
           config.ai_timeout: "180"
 
-          # Review configuration
+          # Review settings
           github_action_config.auto_review: "true"
           github_action_config.auto_describe: "false"
           github_action_config.auto_improve: "false"
+
+          github_action_config.pr_actions: '["opened","reopened","synchronize","ready_for_review","review_requested"]'
+
+          github_action_config.handle_push_trigger: "false"

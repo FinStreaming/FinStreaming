@@ -1,14 +1,13 @@
-name: FinStreaming AI PR Review
+
+name: FinStreaming AI Code Review
 
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened, ready_for_review]
-  workflow_dispatch:
-    inputs:
-      pr_number:
-        description: "Pull request number to review"
-        required: true
-        type: number
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - ready_for_review
 
 permissions:
   contents: read
@@ -16,46 +15,49 @@ permissions:
   issues: write
 
 concurrency:
-  group: finstream-ai-review-${{ github.event.pull_request.number || inputs.pr_number }}
+  group: finstream-ai-review-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
   ai-review:
-    name: FinStreaming AI Code Review
+    name: FinStreaming AI Review
     runs-on: ubuntu-latest
-    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.draft == false
-    timeout-minutes: 20
+    timeout-minutes: 10
 
     steps:
-      # pull_request_target is privileged. Only trusted default-branch code is checked out.
-      # PR source is fetched through the GitHub API and treated as data; it is never executed.
-      - name: Checkout trusted reviewer
+      - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.repository.default_branch }}
-          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.11"
+          cache: pip
 
-      - name: Install reviewer tools
+      - name: Install dependencies
         run: |
-          python -m pip install --disable-pip-version-check -r tools/pr_review/requirements.txt
+          pip install -r requirements.txt
 
-      - name: Run FinStreaming PR review
+      - name: Run FinStreaming AI Reviewer
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-2.5-flash' }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GROQ_MODEL: openai/gpt-oss-120b
+
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-          OPENROUTER_MODEL: ${{ vars.OPENROUTER_MODEL || 'openrouter/free' }}
-          AI_TIMEOUT_SECONDS: "90"
-          AI_RETRIES: "1"
-          MAX_REVIEW_FILES: "40"
-          MAX_DIFF_CHARS: "70000"
+          OPENROUTER_MODEL: nvidia/nemotron-3-ultra-550b-a55b:free
+
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: gemini-3.8-flash
+
+          AI_PROVIDER_ORDER: groq,openrouter,gemini
+          AI_TIMEOUT_SECONDS: "120"
+          AI_RETRIES: "0"
+          MAX_REVIEW_FILES: "25"
+          MAX_DIFF_CHARS: "50000"
+
         run: |
           python -m tools.pr_review.review_pr
