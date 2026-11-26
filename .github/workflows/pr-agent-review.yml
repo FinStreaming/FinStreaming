@@ -1,17 +1,13 @@
 
-name: FinStreaming PR Agent
+name: PR Agent AI Review
 
 on:
-  pull_request_target:
+  pull_request:
     types:
       - opened
-      - reopened
       - synchronize
+      - reopened
       - ready_for_review
-      - review_requested
-
-  issue_comment:
-    types: [created]
 
 permissions:
   contents: read
@@ -19,46 +15,38 @@ permissions:
   pull-requests: write
 
 concurrency:
-  group: pr-agent-${{ github.event.pull_request.number || github.event.issue.number }}
+  group: pr-agent-review-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
-  pr-agent:
+  pr-agent-review:
     name: PR Agent AI Review
     runs-on: ubuntu-latest
+    if: github.event.pull_request.draft == false
     timeout-minutes: 20
-
-    if: >-
-      github.event.sender.type != 'Bot' &&
-      (
-        github.event_name == 'pull_request_target' ||
-        github.event.issue.pull_request
-      )
 
     steps:
       - name: Run PR Agent
         uses: the-pr-agent/pr-agent@v0.50.0
 
         env:
-          # GitHub authentication
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-          # Primary AI provider: Gemini
+          # Primary provider: Google Gemini
           config.model: "gemini/gemini-3.8-flash"
-          config.fallback_models: '[]'
+
+          # Backup provider: OpenRouter
+          config.fallback_models: '["openrouter/free"]'
 
           GOOGLE_AI_STUDIO.GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
 
-          # Retry configuration
-          config.num_retries: "1"
+          openrouter__key: ${{ secrets.OPENROUTER_API_KEY }}
 
-          # Automatic actions
+          # Retry and timeout settings
+          config.num_retries: "2"
+          config.ai_timeout: "180"
+
+          # PR review configuration
           github_action_config.auto_review: "true"
           github_action_config.auto_describe: "false"
           github_action_config.auto_improve: "false"
-
-          # Run automatic review when a PR is opened or updated
-          github_action_config.pr_actions: '["opened", "reopened", "synchronize", "ready_for_review", "review_requested"]'
-
-          # Prevent bot-generated comment loops
-          github_action_config.handle_push_trigger: "false"
