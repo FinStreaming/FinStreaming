@@ -1,5 +1,5 @@
 
-name: PR Agent AI Review
+name: FinStreaming PR Agent
 
 on:
   pull_request:
@@ -15,7 +15,7 @@ permissions:
   pull-requests: write
 
 concurrency:
-  group: pr-agent-review-${{ github.event.pull_request.number }}
+  group: pr-agent-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
@@ -23,7 +23,7 @@ jobs:
     name: PR Agent AI Review
     runs-on: ubuntu-latest
     if: github.event.pull_request.draft == false
-    timeout-minutes: 20
+    timeout-minutes: 25
 
     steps:
       - name: Run PR Agent
@@ -32,21 +32,19 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-          # Primary provider: Google Gemini
+          # Primary AI: Gemini
           config.model: "gemini/gemini-3.8-flash"
-
-          # Backup provider: OpenRouter
-          config.fallback_models: '["openrouter/free"]'
-
           GOOGLE_AI_STUDIO.GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
 
+          # Fallback AI: OpenRouter
+          config.fallback_models: '["openrouter/free"]'
           openrouter__key: ${{ secrets.OPENROUTER_API_KEY }}
 
-          # Retry and timeout settings
-          config.num_retries: "2"
+          # Retry configuration
+          config.num_retries: "1"
           config.ai_timeout: "180"
 
-          # PR review configuration
+          # Review configuration
           github_action_config.auto_review: "true"
           github_action_config.auto_describe: "false"
           github_action_config.auto_improve: "false"
