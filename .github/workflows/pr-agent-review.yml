@@ -1,0 +1,64 @@
+
+name: FinStreaming PR Agent
+
+on:
+  pull_request_target:
+    types:
+      - opened
+      - reopened
+      - synchronize
+      - ready_for_review
+      - review_requested
+
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: pr-agent-${{ github.event.pull_request.number || github.event.issue.number }}
+  cancel-in-progress: true
+
+jobs:
+  pr-agent:
+    name: PR Agent AI Review
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    if: >-
+      github.event.sender.type != 'Bot' &&
+      (
+        github.event_name == 'pull_request_target' ||
+        github.event.issue.pull_request
+      )
+
+    steps:
+      - name: Run PR Agent
+        uses: the-pr-agent/pr-agent@v0.50.0
+
+        env:
+          # GitHub authentication
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+          # Primary AI provider: Gemini
+          config.model: "gemini/gemini-3.8-flash"
+          config.fallback_models: '[]'
+
+          GOOGLE_AI_STUDIO.GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+
+          # Retry configuration
+          config.num_retries: "1"
+
+          # Automatic actions
+          github_action_config.auto_review: "true"
+          github_action_config.auto_describe: "false"
+          github_action_config.auto_improve: "false"
+
+          # Run automatic review when a PR is opened or updated
+          github_action_config.pr_actions: '["opened", "reopened", "synchronize", "ready_for_review", "review_requested"]'
+
+          # Prevent bot-generated comment loops
+          github_action_config.handle_push_trigger: "false"
