@@ -1,10 +1,14 @@
 import unittest
 from datetime import datetime, timedelta, timezone
+from uuid import UUID
 
 from finstream_source_simulator.generator import (
+    create_rng,
+    make_uuid_factory,
     resolve_lifecycle_scenario,
     validate_generation_inputs,
 )
+from finstream_source_simulator.lifecycle import build_lifecycle
 
 
 class TestGeneratorScenarioMapping(unittest.TestCase):
@@ -70,6 +74,58 @@ class TestGenerationInputValidation(unittest.TestCase):
     def test_rejects_non_datetime_start_time(self) -> None:
         with self.assertRaisesRegex(TypeError, "start_time must be a datetime"):
             validate_generation_inputs(1, "success", "2026-11-27T00:00:00Z")
+
+
+class TestDeterministicGenerationPrimitives(unittest.TestCase):
+    def test_seeded_random_generators_repeat_values(self) -> None:
+        first = create_rng(42)
+        second = create_rng(42)
+
+        self.assertEqual(
+            [first.random() for _ in range(5)],
+            [second.random() for _ in range(5)],
+        )
+
+    def test_different_seeds_produce_different_random_values(self) -> None:
+        self.assertNotEqual(create_rng(42).random(), create_rng(43).random())
+
+    def test_rejects_non_integer_seed(self) -> None:
+        for seed in (True, 4.2, "42"):
+            with self.subTest(seed=seed):
+                with self.assertRaisesRegex(TypeError, "seed must be an integer"):
+                    create_rng(seed)
+
+    def test_uuid_factory_is_repeatable_and_unique(self) -> None:
+        first_factory = make_uuid_factory(create_rng(42))
+        second_factory = make_uuid_factory(create_rng(42))
+
+        first_ids = [first_factory() for _ in range(10)]
+        second_ids = [second_factory() for _ in range(10)]
+
+        self.assertEqual(first_ids, second_ids)
+        self.assertEqual(len(set(first_ids)), len(first_ids))
+        self.assertTrue(all(isinstance(value, UUID) for value in first_ids))
+
+    def test_lifecycle_uses_seeded_uuid_factory(self) -> None:
+        def build_events():
+            return build_lifecycle(
+                "declined_payment",
+                transaction_id=UUID("b68e1de9-4c19-48e4-8a45-d567723ea2f0"),
+                amount_minor=125000,
+                currency="INR",
+                customer_ref="CUST-00001",
+                merchant_ref="MER-00001",
+                start_time=datetime(2026, 11, 27, tzinfo=timezone.utc),
+                uuid_factory=make_uuid_factory(create_rng(42)),
+            )
+
+        first = build_events()
+        second = build_events()
+
+        self.assertEqual(
+            [event.model_dump(mode="json") for event in first],
+            [event.model_dump(mode="json") for event in second],
+        )
 
 
 if __name__ == "__main__":

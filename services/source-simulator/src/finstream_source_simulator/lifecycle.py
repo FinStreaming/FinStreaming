@@ -31,7 +31,7 @@
 
 from finstream_source_simulator.events import EventType, TransactionEvent
 
-from typing import Final, Literal
+from typing import Callable, Final, Literal
 # Final is a type hint that indicates that a variable or attribute is intended to be constant and should not be reassigned. In this case, it means that the LIFECYCLE_STAGES variable is a constant and should not be modified after its initial assignment.
 # Example usage of Final is to define a constant value that should not be changed, such as a configuration setting or a fixed value used throughout the codebase. By using Final, developers can signal their intention to keep the value constant and prevent accidental reassignment.
 from datetime import datetime, timedelta
@@ -197,6 +197,7 @@ def build_lifecycle(
     customer_ref: str,
     merchant_ref: str,
     start_time: datetime,
+    uuid_factory: Callable[[], UUID] = uuid4,
 ) -> list[TransactionEvent]:
     """
     Build a lifecycle of TransactionEvent instances based on the specified scenario.
@@ -207,10 +208,11 @@ def build_lifecycle(
         raise ValueError(f"Unknown scenario: {scenario}")
     
     _validate_utc_start_time(start_time)
-    correlation_id = uuid4()  # Generate a unique correlation ID for the lifecycle
+    correlation_id = uuid_factory()
     
     events = [
         TransactionEvent(
+            event_id=uuid_factory(),
             transaction_id=transaction_id,
             event_type=event_type,
             event_sequence=sequence,
@@ -220,7 +222,7 @@ def build_lifecycle(
             customer_ref=customer_ref,
             merchant_ref=merchant_ref,
             correlation_id=correlation_id,
-            idempotency_key=uuid4(),  # Generate a unique idempotency key for each event
+            idempotency_key=uuid_factory(),
         )
         for sequence, event_type in enumerate(event_types, start=1)
     ]
