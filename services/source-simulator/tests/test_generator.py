@@ -1,13 +1,17 @@
+import json
 import unittest
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
 from finstream_source_simulator.generator import (
+    GeneratorScenario,
     create_rng,
+    generate_events,
     make_uuid_factory,
     resolve_lifecycle_scenario,
     validate_generation_inputs,
 )
+from finstream_source_simulator.events import TransactionEvent
 from finstream_source_simulator.lifecycle import build_lifecycle
 
 
@@ -126,6 +130,127 @@ class TestDeterministicGenerationPrimitives(unittest.TestCase):
             [event.model_dump(mode="json") for event in first],
             [event.model_dump(mode="json") for event in second],
         )
+
+
+class TestGenerateEvents(unittest.TestCase):
+    def setUp(self) -> None:
+        self.start_time = datetime(2026, 11, 27, 0, 0, tzinfo=timezone.utc)
+
+    def test_generates_requested_transaction_count_for_each_scenario(self) -> None:
+        event_counts: tuple[tuple[GeneratorScenario, int], ...] = (
+            ("success", 4),
+            ("declined", 2),
+            ("refunded", 6),
+        )
+        for scenario, events_per_transaction in event_counts:
+            with self.subTest(scenario=scenario):
+                events = generate_events(
+                    count=3,
+                    seed=42,
+                    scenario=scenario,
+                    start_time=self.start_time,
+                )
+                transaction_ids = {
+                    str(event["transaction_id"]) for event in events
+                }
+
+                self.assertEqual(len(events), 3 * events_per_transaction)
+                self.assertEqual(len(transaction_ids), 3)
+
+    def test_mixed_scenario_generates_supported_transaction_lifecycles(self) -> None:
+        events = generate_events(
+            count=12,
+            seed=42,
+            scenario="mixed",
+            start_time=self.start_time,
+        )
+        events_by_transaction: dict[str, list[dict[str, object]]] = {}
+        for event in events:
+            transaction_id = str(event["transaction_id"])
+            events_by_transaction.setdefault(transaction_id, []).append(event)
+
+        self.assertEqual(len(events_by_transaction), 12)
+        expected_lifecycles = {
+            (
+                "PAYMENT_INITIATED",
+                "PAYMENT_AUTHORIZED",
+                "PAYMENT_CAPTURED",
+                "PAYMENT_SETTLED",
+            ),
+            ("PAYMENT_INITIATED", "PAYMENT_DECLINED"),
+            (
+                "PAYMENT_INITIATED",
+                "PAYMENT_AUTHORIZED",
+                "PAYMENT_CAPTURED",
+                "PAYMENT_SETTLED",
+                "REFUND_INITIATED",
+                "PAYMENT_REFUNDED",
+            ),
+        }
+        for transaction_events in events_by_transaction.values():
+            actual_lifecycle = tuple(
+                event["event_type"] for event in transaction_events
+            )
+            self.assertIn(actual_lifecycle, expected_lifecycles)
+
+    def test_same_seed_and_start_time_produce_identical_events(self) -> None:
+        first = generate_events(
+            count=5,
+            seed=42,
+            scenario="mixed",
+            start_time=self.start_time,
+        )
+        second = generate_events(
+            count=5,
+            seed=42,
+            scenario="mixed",
+            start_time=self.start_time,
+        )
+
+        self.assertEqual(first, second)
+
+    def test_different_seeds_produce_different_events(self) -> None:
+        first = generate_events(
+            count=5,
+            seed=42,
+            scenario="mixed",
+            start_time=self.start_time,
+        )
+        second = generate_events(
+            count=5,
+            seed=43,
+            scenario="mixed",
+            start_time=self.start_time,
+        )
+
+        self.assertNotEqual(first, second)
+
+    def test_zero_count_returns_no_events(self) -> None:
+        self.assertEqual(
+            generate_events(
+                count=0,
+                scenario="mixed",
+                start_time=self.start_time,
+            ),
+            [],
+        )
+
+    def test_returned_payloads_are_json_and_contract_valid(self) -> None:
+        events = generate_events(
+            count=5,
+            seed=42,
+            scenario="mixed",
+            start_time=self.start_time,
+        )
+
+        decoded_events = json.loads(json.dumps(events))
+        validated_events = [
+            TransactionEvent.model_validate(event) for event in decoded_events
+        ]
+        event_ids = [event.event_id for event in validated_events]
+
+        self.assertEqual(decoded_events, events)
+        self.assertEqual(len(event_ids), len(set(event_ids)))
 
 
 if __name__ == "__main__":

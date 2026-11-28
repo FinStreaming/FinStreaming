@@ -1,13 +1,16 @@
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from random import Random
 from typing import Callable, Final, Literal
 from uuid import UUID
 
-# Note: What does isinstance(count, bool) check for? It checks if count is a boolean value. This is important because in Python, bool is a subclass of int, so isinstance(True, int) would return True. By checking for bool explicitly, we can ensure that count is not a boolean value.
+# Note: bool is a subclass of int in Python, so this check prevents True or
+# False from being accepted as a transaction count.
 
+from finstream_source_simulator.events import TransactionEvent
 from finstream_source_simulator.lifecycle import (
     LifecycleScenario,
     _validate_utc_start_time,
+    build_lifecycle,
 )
 
 GeneratorScenario = Literal["success", "declined", "refunded", "mixed"]
@@ -18,6 +21,20 @@ GENERATOR_SCENARIO_MAP: Final[dict[str, LifecycleScenario | None]] = {
     "refunded": "refunded_payment",
     "mixed": None,
 }
+MIXED_SCENARIOS: Final[tuple[GeneratorScenario, ...]] = (
+    "success",
+    "declined",
+    "refunded",
+)
+CUSTOMER_REFS: Final[tuple[str, ...]] = tuple(
+    f"CUST-{number:05d}" for number in range(1, 101)
+)
+MERCHANT_REFS: Final[tuple[str, ...]] = tuple(
+    f"MER-{number:05d}" for number in range(1, 21)
+)
+CURRENCIES: Final[tuple[str, ...]] = ("INR", "USD", "EUR")
+MIN_AMOUNT_MINOR: Final = 100
+MAX_AMOUNT_MINOR: Final = 1_000_000
 # The reason for having GENERATOR_SCENARIO_MAP is to map the generator scenario to the corresponding lifecycle scenario.
 
 
@@ -77,3 +94,112 @@ def make_uuid_factory(rng: Random) -> Callable[[], UUID]:
 # rng = create_rng(42)  # Create a random number generator with a seed
 # uuid_factory = make_uuid_factory(rng)  # Create a UUID factory using the RNG
 # new_uuid = uuid_factory()  # Generate a new unique UUID
+
+
+def generate_events(
+    count: int = 100,
+    seed: int = 42,
+    scenario: GeneratorScenario = "mixed",
+    start_time: datetime | None = None,
+) -> list[dict[str, object]]:
+    """Generate JSON-compatible event dictionaries for ``count`` transactions.
+
+    ``mixed`` selects a lifecycle independently for each transaction. Pass a
+    fixed ``start_time`` for repeatable output; otherwise, current UTC time is
+    used.
+    """
+    if start_time is None:
+        start_time = datetime.now(timezone.utc)
+
+    validate_generation_inputs(count, scenario, start_time)
+    rng = create_rng(seed)
+    uuid_factory = make_uuid_factory(rng)
+    generated_events: list[dict[str, object]] = []
+    elapsed_seconds = 0
+
+    for _ in range(count):
+        selected_scenario = scenario
+        if selected_scenario == "mixed":
+            selected_scenario = rng.choice(MIXED_SCENARIOS)
+
+        lifecycle_scenario = resolve_lifecycle_scenario(selected_scenario)
+        if lifecycle_scenario is None:
+            raise ValueError(f"Unknown scenario: {selected_scenario}")
+
+        transaction_events = build_lifecycle(
+            lifecycle_scenario,
+            transaction_id=uuid_factory(),
+            amount_minor=rng.randint(MIN_AMOUNT_MINOR, MAX_AMOUNT_MINOR),
+            currency=rng.choice(CURRENCIES),
+            customer_ref=rng.choice(CUSTOMER_REFS),
+            merchant_ref=rng.choice(MERCHANT_REFS),
+            start_time=start_time + timedelta(seconds=elapsed_seconds),
+            uuid_factory=uuid_factory,
+        )
+        for event in transaction_events:
+            payload = event.model_dump(mode="json")
+            TransactionEvent.model_validate(payload)
+            generated_events.append(payload)
+        elapsed_seconds += len(transaction_events)
+
+    return generated_events
+
+
+# This function generates JSON-compatible event dictionaries for complete
+# transactions. The count is the number of transactions, so the total number
+# of event dictionaries depends on the selected lifecycle.
+# The seed controls scenario selection, synthetic transaction data, and IDs.
+# Pass a fixed UTC start_time to reproduce the same output for the same seed.
+#
+# Inputs:
+# - count: Number of transactions to generate (default is 100).
+# - seed: Integer seed for deterministic generation (default is 42).
+# - scenario: "success", "declined", "refunded", or "mixed".
+# - start_time: UTC datetime for the first event; defaults to current UTC time.
+#
+# Example:
+# events = generate_events(
+#     count=2,
+#     seed=42,
+#     scenario="success",
+#     start_time=datetime(2026, 11, 27, tzinfo=timezone.utc),
+# )
+# A successful lifecycle has four events per transaction.
+#
+# To print the generated events in PowerShell:
+# Set-Location 'services\source-simulator'
+# $env:PYTHONPATH = '.\src'
+#
+# @'
+# import json
+# from datetime import datetime, timezone
+# from finstream_source_simulator.generator import generate_events
+#
+# events = generate_events(
+#     count=1,
+#     seed=42,
+#     scenario="declined",
+#     start_time=datetime(2026, 11, 27, tzinfo=timezone.utc),
+# )
+# print(json.dumps(events, indent=2))
+# '@ | python -
+#
+# To write generated events to a JSON file:
+# Set-Location 'services\source-simulator'
+# $env:PYTHONPATH = '.\src'
+#
+# @'
+# import json
+# from datetime import datetime, timezone
+# from finstream_source_simulator.generator import generate_events
+#
+# events = generate_events(
+#     count=100,
+#     seed=42,
+#     scenario="mixed",
+#     start_time=datetime(2026, 11, 27, tzinfo=timezone.utc),
+# )
+#
+# with open("generated_events.json", "w", encoding="utf-8") as output_file:
+#     json.dump(events, output_file, indent=2)
+# '@ | python -

@@ -1,8 +1,7 @@
-# Source simulator tests
+# Source simulator
 
-These tests verify that `TransactionEvent` accepts a valid event and rejects
-invalid event data. The invalid-input tests are expected to pass: they pass
-when Pydantic raises a `ValidationError` for each invalid payload.
+The source simulator tests cover event contract validation, lifecycle
+construction, and deterministic transaction generation.
 
 ## Requirements
 
@@ -19,26 +18,35 @@ $env:PYTHONPATH = '.\src'
 python -m unittest discover -s tests -p 'test_*.py' -v
 ```
 
-The command should report 8 tests passing. The test files can also be run
-individually:
+The generator tests cover scenario mapping, input validation, reproducibility,
+transaction counts, lifecycle shapes, and JSON-compatible output that can be
+validated against `TransactionEvent`.
+
+## Generate a JSON file
+
+From the repository root, run:
 
 ```powershell
-python -m unittest discover -s tests -p 'test_events_valid.py' -v
-python -m unittest discover -s tests -p 'test_events_invalid.py' -v
+Set-Location 'services\source-simulator'
+$env:PYTHONPATH = '.\src'
+
+@'
+import json
+from datetime import datetime, timezone
+from finstream_source_simulator.generator import generate_events
+
+events = generate_events(
+    count=100,
+    seed=42,
+    scenario="mixed",
+    start_time=datetime(2026, 11, 27, tzinfo=timezone.utc),
+)
+
+with open("generated_events.json", "w", encoding="utf-8") as output_file:
+    json.dump(events, output_file, indent=2)
+'@ | python -
 ```
 
-## Lifecycle tests
-
-`test_lifecycle.py` checks the successful, declined, and refunded lifecycle
-scenarios. It also checks that invalid lifecycle data is rejected, including
-wrong scenario order, non-consecutive sequences, mismatched transaction IDs,
-duplicate event IDs, non-UTC timestamps, and equal or backwards timestamps.
-
-Run only the lifecycle tests with:
-
-```powershell
-python -m unittest discover -s tests -p 'test_lifecycle.py' -v
-```
-
-The original count of 8 tests above refers to the event validation tests. With
-the 11 lifecycle tests added, the complete suite should report 19 passing tests.
+`count` is the number of transactions. A fixed UTC `start_time` makes output
+repeatable for the same seed. The generated `generated_events.json` file is
+ignored by Git.

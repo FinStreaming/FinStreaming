@@ -38,3 +38,6 @@ logs/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Generated source-simulator output
+/services/source-simulator/generated_events.json
