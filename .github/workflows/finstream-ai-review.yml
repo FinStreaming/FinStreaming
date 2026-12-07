@@ -53,7 +53,10 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: gemini-3.8-flash
 
-          AI_PROVIDER_ORDER: groq,openrouter,gemini
+          FREEMODEL_API_KEY: ${{ secrets.FREEMODEL_API_KEY }}
+          FREEMODEL_MODEL: deepseek-v4.1-flash-1017
+
+          AI_PROVIDER_ORDER: groq,openrouter,gemini,freemodel
           AI_TIMEOUT_SECONDS: "120"
           AI_RETRIES: "0"
           MAX_REVIEW_FILES: "25"
