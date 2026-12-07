@@ -29,28 +29,30 @@ jobs:
       - name: Run PR-Agent
         uses: the-pr-agent/pr-agent@v0.50.0
 
+        
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
           # Primary: Groq
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
 
-          # Fallback: OpenRouter
+          # Fallback 1: OpenRouter
           openrouter__key: ${{ secrets.OPENROUTER_API_KEY }}
 
-          # Final fallback: Gemini
+          # Fallback 2: Gemini
           GOOGLE_AI_STUDIO.GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+
+          # Fallback 3: FreeModel (OpenAI-compatible endpoint)
+          OPENAI__API_BASE: https://freemodel.in/v1
+          OPENAI__KEY: ${{ secrets.FREEMODEL_API_KEY }}
 
           # Primary model
           config.model: groq/openai/gpt-oss-120b
 
-          # Independent provider fallbacks
-          config.fallback_models: '["openrouter/nvidia/nemotron-3-ultra-550b-a55b:free","gemini/gemini-3.8-flash"]'
+          # Four-provider fallback chain
+          config.fallback_models: '["openrouter/nvidia/nemotron-3-ultra-550b-a55b:free","gemini/gemini-3.8-flash","openai/deepseek-v4.1-flash-1017"]'
 
-          # Don't waste retries on exhausted daily quotas
           config.num_retries: "0"
-
-          # Request timeout
           config.ai_timeout: "180"
 
           # Review settings

@@ -42,6 +42,13 @@ PROVIDERS = [
         "model_env": "GEMINI_MODEL",
         "default_model": "gemini-3.8-flash",
     },
+    {
+    "name": "freemodel",
+    "display_name": "FreeModel",
+    "api_key_env": "FREEMODEL_API_KEY",
+    "model_env": "FREEMODEL_MODEL",
+    "default_model": "deepseek-v4.1-flash-1017",
+    },
 ]
 
 
@@ -193,6 +200,21 @@ def _openrouter_call(prompt: str, key: str, model: str, timeout: int) -> str:
         endpoint="https://openrouter.ai/api/v1/chat/completions",
         provider_name="OpenRouter",
     )
+    
+def _freemodel_call(
+    prompt: str,
+    key: str,
+    model: str,
+    timeout: int,
+) -> str:
+    return _openai_compatible_call(
+        prompt=prompt,
+        key=key,
+        model=model,
+        timeout=timeout,
+        endpoint="https://freemodel.in/v1/chat/completions",
+        provider_name="FreeModel",
+    )
 
 
 def _gemini_call(prompt: str, key: str, model: str, timeout: int) -> str:
@@ -253,6 +275,7 @@ def _build_provider_calls(
         "groq": _groq_call,
         "openrouter": _openrouter_call,
         "gemini": _gemini_call,
+        "freemodel": _freemodel_call,
     }
 
     # Optional override, e.g. AI_PROVIDER_ORDER=groq,gemini,openrouter.
