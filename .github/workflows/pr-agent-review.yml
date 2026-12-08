@@ -1,0 +1,65 @@
+
+name: FinStreaming PR Agent
+
+on:
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - ready_for_review
+      - review_requested
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: pr-agent-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  pr-agent:
+    name: PR Agent AI Review
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Run PR-Agent
+        uses: the-pr-agent/pr-agent@v0.50.0
+
+        
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+          # Primary: Groq
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+
+          # Fallback 1: OpenRouter
+          openrouter__key: ${{ secrets.OPENROUTER_API_KEY }}
+
+          # Fallback 2: Gemini
+          GOOGLE_AI_STUDIO.GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+
+          # Fallback 3: FreeModel (OpenAI-compatible endpoint)
+          OPENAI__API_BASE: https://freemodel.in/v1
+          OPENAI__KEY: ${{ secrets.FREEMODEL_API_KEY }}
+
+          # Primary model
+          config.model: groq/openai/gpt-oss-120b
+
+          # Four-provider fallback chain
+          config.fallback_models: '["openrouter/nvidia/nemotron-3-ultra-550b-a55b:free","gemini/gemini-3.8-flash","openai/deepseek-v4.1-flash-1017"]'
+
+          config.num_retries: "0"
+          config.ai_timeout: "180"
+
+          # Review settings
+          github_action_config.auto_review: "true"
+          github_action_config.auto_describe: "false"
+          github_action_config.auto_improve: "false"
+
+          github_action_config.pr_actions: '["opened","reopened","synchronize","ready_for_review","review_requested"]'
+
+          github_action_config.handle_push_trigger: "false"
