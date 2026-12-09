@@ -1,0 +1,10 @@
+# Existing shared development dependencies, including Ruff and Bandit
+-r requirements.txt
+
+# Source Simulator runtime dependencies needed to run its tests
+-r services/source-simulator/requirements.txt
+
+# Shared test and coverage tools
+pytest==9.2.0
+pytest-cov==7.1.0
+coverage==7.18.0

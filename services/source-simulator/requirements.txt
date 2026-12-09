@@ -1,0 +1,2 @@
+# FinStream Source Simulator runtime dependencies
+pydantic==2.14.4

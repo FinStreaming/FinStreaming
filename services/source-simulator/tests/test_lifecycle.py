@@ -1,5 +1,5 @@
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
 from finstream_source_simulator.events import EventType, TransactionEvent
@@ -12,7 +12,7 @@ from finstream_source_simulator.lifecycle import (
 
 class TestLifecycleBuilder(unittest.TestCase):
     def setUp(self) -> None:
-        self.start_time = datetime(2026, 11, 26, 14, 0, tzinfo=timezone.utc)
+        self.start_time = datetime(2026, 11, 26, 14, 0, tzinfo=UTC)
         self.transaction_id = UUID("b68e1de9-4c19-48e4-8a45-d567723ea2f0")
 
     def _build(self, scenario: LifecycleScenario) -> list[TransactionEvent]:
@@ -41,16 +41,12 @@ class TestLifecycleBuilder(unittest.TestCase):
             [event.event_sequence for event in events],
             list(range(1, len(events) + 1)),
         )
-        self.assertTrue(
-            all(event.transaction_id == self.transaction_id for event in events)
-        )
+        self.assertTrue(all(event.transaction_id == self.transaction_id for event in events))
         self.assertEqual(
             len({event.event_id for event in events}),
             len(events),
         )
-        self.assertTrue(
-            all(event.idempotency_key is not None for event in events)
-        )
+        self.assertTrue(all(event.idempotency_key is not None for event in events))
         self.assertEqual(
             len({event.idempotency_key for event in events}),
             len(events),
@@ -59,15 +55,10 @@ class TestLifecycleBuilder(unittest.TestCase):
             len({event.correlation_id for event in events}),
             1,
         )
-        self.assertTrue(
-            all(event.occurred_at.utcoffset() == timedelta(0) for event in events)
-        )
+        self.assertTrue(all(event.occurred_at.utcoffset() == timedelta(0) for event in events))
         self.assertEqual(
             [event.occurred_at for event in events],
-            [
-                self.start_time + timedelta(seconds=sequence)
-                for sequence in range(len(events))
-            ],
+            [self.start_time + timedelta(seconds=sequence) for sequence in range(len(events))],
         )
         return events
 
@@ -130,18 +121,14 @@ class TestLifecycleBuilder(unittest.TestCase):
 
     def test_rejects_duplicate_event_ids(self) -> None:
         events = self._build("successful_payment")
-        events[1] = events[1].model_copy(
-            update={"event_id": events[0].event_id}
-        )
+        events[1] = events[1].model_copy(update={"event_id": events[0].event_id})
 
         with self.assertRaisesRegex(ValueError, "unique event_id"):
             validate_lifecycle(events, "successful_payment")
 
     def test_rejects_equal_timestamps(self) -> None:
         events = self._build("successful_payment")
-        events[1] = events[1].model_copy(
-            update={"occurred_at": events[0].occurred_at}
-        )
+        events[1] = events[1].model_copy(update={"occurred_at": events[0].occurred_at})
 
         with self.assertRaisesRegex(ValueError, "strictly increasing"):
             validate_lifecycle(events, "successful_payment")
@@ -149,9 +136,7 @@ class TestLifecycleBuilder(unittest.TestCase):
     def test_rejects_backwards_timestamps(self) -> None:
         events = self._build("successful_payment")
         events[1] = events[1].model_copy(
-            update={
-                "occurred_at": self.start_time - timedelta(seconds=1)
-            }
+            update={"occurred_at": self.start_time - timedelta(seconds=1)}
         )
 
         with self.assertRaisesRegex(ValueError, "strictly increasing"):
@@ -167,9 +152,7 @@ class TestLifecycleBuilder(unittest.TestCase):
             30,
             tzinfo=timezone(timedelta(hours=5, minutes=30)),
         )
-        events[1] = events[1].model_copy(
-            update={"occurred_at": non_utc_time}
-        )
+        events[1] = events[1].model_copy(update={"occurred_at": non_utc_time})
 
         with self.assertRaisesRegex(ValueError, "must be in UTC"):
             validate_lifecycle(events, "successful_payment")
