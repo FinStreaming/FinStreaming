@@ -1,8 +1,9 @@
 import json
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from uuid import UUID
 
+from finstream_source_simulator.events import TransactionEvent
 from finstream_source_simulator.generator import (
     GeneratorScenario,
     create_rng,
@@ -11,7 +12,6 @@ from finstream_source_simulator.generator import (
     resolve_lifecycle_scenario,
     validate_generation_inputs,
 )
-from finstream_source_simulator.events import TransactionEvent
 from finstream_source_simulator.lifecycle import build_lifecycle
 
 
@@ -40,7 +40,7 @@ class TestGeneratorScenarioMapping(unittest.TestCase):
 
 class TestGenerationInputValidation(unittest.TestCase):
     def setUp(self) -> None:
-        self.start_time = datetime(2026, 11, 27, 0, 0, tzinfo=timezone.utc)
+        self.start_time = datetime(2026, 11, 27, 0, 0, tzinfo=UTC)
 
     def test_accepts_zero_count_and_valid_inputs(self) -> None:
         validate_generation_inputs(0, "mixed", self.start_time)
@@ -51,9 +51,11 @@ class TestGenerationInputValidation(unittest.TestCase):
 
     def test_rejects_non_integer_count(self) -> None:
         for count in (True, 1.5, "2"):
-            with self.subTest(count=count):
-                with self.assertRaisesRegex(TypeError, "count must be an integer"):
-                    validate_generation_inputs(count, "success", self.start_time)
+            with (
+                self.subTest(count=count),
+                self.assertRaisesRegex(TypeError, "count must be an integer"),
+            ):
+                validate_generation_inputs(count, "success", self.start_time)
 
     def test_rejects_unknown_scenario(self) -> None:
         with self.assertRaisesRegex(ValueError, "Unknown scenario"):
@@ -95,9 +97,11 @@ class TestDeterministicGenerationPrimitives(unittest.TestCase):
 
     def test_rejects_non_integer_seed(self) -> None:
         for seed in (True, 4.2, "42"):
-            with self.subTest(seed=seed):
-                with self.assertRaisesRegex(TypeError, "seed must be an integer"):
-                    create_rng(seed)
+            with (
+                self.subTest(seed=seed),
+                self.assertRaisesRegex(TypeError, "seed must be an integer"),
+            ):
+                create_rng(seed)
 
     def test_uuid_factory_is_repeatable_and_unique(self) -> None:
         first_factory = make_uuid_factory(create_rng(42))
@@ -119,7 +123,7 @@ class TestDeterministicGenerationPrimitives(unittest.TestCase):
                 currency="INR",
                 customer_ref="CUST-00001",
                 merchant_ref="MER-00001",
-                start_time=datetime(2026, 11, 27, tzinfo=timezone.utc),
+                start_time=datetime(2026, 11, 27, tzinfo=UTC),
                 uuid_factory=make_uuid_factory(create_rng(42)),
             )
 
@@ -134,7 +138,7 @@ class TestDeterministicGenerationPrimitives(unittest.TestCase):
 
 class TestGenerateEvents(unittest.TestCase):
     def setUp(self) -> None:
-        self.start_time = datetime(2026, 11, 27, 0, 0, tzinfo=timezone.utc)
+        self.start_time = datetime(2026, 11, 27, 0, 0, tzinfo=UTC)
 
     def test_generates_requested_transaction_count_for_each_scenario(self) -> None:
         event_counts: tuple[tuple[GeneratorScenario, int], ...] = (
@@ -150,9 +154,7 @@ class TestGenerateEvents(unittest.TestCase):
                     scenario=scenario,
                     start_time=self.start_time,
                 )
-                transaction_ids = {
-                    str(event["transaction_id"]) for event in events
-                }
+                transaction_ids = {str(event["transaction_id"]) for event in events}
 
                 self.assertEqual(len(events), 3 * events_per_transaction)
                 self.assertEqual(len(transaction_ids), 3)
@@ -188,9 +190,7 @@ class TestGenerateEvents(unittest.TestCase):
             ),
         }
         for transaction_events in events_by_transaction.values():
-            actual_lifecycle = tuple(
-                event["event_type"] for event in transaction_events
-            )
+            actual_lifecycle = tuple(event["event_type"] for event in transaction_events)
             self.assertIn(actual_lifecycle, expected_lifecycles)
 
     def test_same_seed_and_start_time_produce_identical_events(self) -> None:
@@ -244,9 +244,7 @@ class TestGenerateEvents(unittest.TestCase):
         )
 
         decoded_events = json.loads(json.dumps(events))
-        validated_events = [
-            TransactionEvent.model_validate(event) for event in decoded_events
-        ]
+        validated_events = [TransactionEvent.model_validate(event) for event in decoded_events]
         event_ids = [event.event_id for event in validated_events]
 
         self.assertEqual(decoded_events, events)

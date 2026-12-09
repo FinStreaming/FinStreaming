@@ -1,0 +1,56 @@
+# Project metadata shared by Python tooling.
+[project]
+# PEP 621 project name; this metadata does not make the repository installable.
+name = "finstream"
+# Declare the supported interpreter range; CI must still select Python 3.12.
+requires-python = ">=3.12,<3.13"
+
+
+# What is ruff? Ruff is a fast Python linter, formatter, and import sorter. It is designed to be a drop-in replacement for Flake8, is written in Rust, and can run up to 10x faster than Flake8. Ruff can also format code and sort imports, making it a versatile tool for maintaining code quality.
+
+
+# Shared Ruff linting and formatting configuration.
+[tool.ruff]
+# Analyze and format code using Python 3.12 syntax and conventions.
+target-version = "py312"
+# Enforce a maximum line width of 100 characters.
+line-length = 100
+# Import roots used to identify first-party modules for import sorting.
+src = [".", "services/source-simulator/src"]
+
+# Ruff lint rules applied across the repository.
+[tool.ruff.lint]
+# E4: import errors; E7: statement errors; E9: runtime errors; F: Pyflakes;
+# I: import sorting; B: bugbear; UP: Python modernization; SIM: simplification.
+select = ["E4", "E7", "E9", "F", "I", "B", "UP", "SIM"]
+# Do not disable any additional lint rules.
+ignore = []
+
+# Shared Ruff formatter style.
+[tool.ruff.format]
+# Format string literals with double quotes.
+quote-style = "double"
+# Use spaces, not tabs, for indentation.
+indent-style = "space"
+# Preserve existing line endings, or use the platform default for new files.
+line-ending = "auto"
+# Honor trailing commas as hints for multiline bracketed expressions.
+skip-magic-trailing-comma = false
+# Leave code examples inside docstrings unchanged.
+docstring-code-format = false
+
+# Default test discovery and reporting options for pytest.
+[tool.pytest.ini_options]
+# Show extra summary details and reject unregistered test markers.
+addopts = "-ra --strict-markers"
+# Search these directories when pytest is run without explicit paths.
+testpaths = [
+    "services/source-simulator/tests",
+    "tests/pr_review",
+]
+# Register supported marker names so strict-markers accepts their use.
+markers = [
+    "unit: Unit tests",
+    "integration: Integration tests",
+    "security: Security-related tests",
+]
