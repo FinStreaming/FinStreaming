@@ -1,0 +1,82 @@
+name: Security and Container Validation
+
+on:
+  pull_request:
+    # Run for contributions targeting the protected main branch.
+    branches:
+      - main
+    # Re-run when a PR is opened, updated, reopened, or marked ready for review.
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - ready_for_review
+  push:
+    # Also validate changes pushed directly to the protected branch.
+    branches:
+      - main
+  # Allows maintainers to run the workflow manually for validation.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  secret-scan:
+    name: Secret Scan
+    runs-on: ubuntu-latest
+    # Keep a stuck job from consuming runner time indefinitely.
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # Fetch all history for secret scanning
+
+      - name: Scan repository with Gitleaks
+        uses: docker://ghcr.io/gitleaks/gitleaks:v8.30.1
+        with:
+          args: git --redact .
+
+  dependency-audit:
+    name: Dependency Audit
+    runs-on: ubuntu-latest
+    # Keep a stuck job from consuming runner time indefinitely.
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          
+      - name: Install pinned pip-audit
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pip-audit==2.10.1
+
+      - name: Audit declared dependencies
+        run: >-
+          python -m pip_audit
+          -r requirements-dev.txt
+          --strict
+          --format json
+          --output pip-audit-report.json
+
+      - name: Upload dependency audit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pip-audit-report
+          path: pip-audit-report.json
+          if-no-files-found: ignore
+
+# The dependency-audit main functionality is provided by the pip-audit tool, which is a Python package that scans Python dependencies for known vulnerabilities. It checks the packages listed in the requirements files against a vulnerability database and generates a report in JSON format. The report is then uploaded as an artifact for further analysis or review.
