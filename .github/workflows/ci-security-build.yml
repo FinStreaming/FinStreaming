@@ -39,13 +39,75 @@ jobs:
           fetch-depth: 0  # Fetch all history for secret scanning
 
       - name: Scan repository with Gitleaks
+        id: gitleaks
         uses: docker://ghcr.io/gitleaks/gitleaks:v8.30.1
         env:
           GIT_CONFIG_COUNT: "1"
           GIT_CONFIG_KEY_0: safe.directory
           GIT_CONFIG_VALUE_0: /github/workspace
         with:
-          args: git --redact .
+          args: >-
+            git --redact
+            --report-format json
+            --report-path /github/runner_temp/gitleaks-report.json
+            .
+
+      - name: Add secret scan report to job summary
+        if: always()
+        env:
+          GITLEAKS_OUTCOME: ${{ steps.gitleaks.outcome }}
+          GITLEAKS_REPORT_PATH: ${{ runner.temp }}/gitleaks-report.json
+        run: |
+          python3 - <<'PY'
+          import html
+          import json
+          import os
+          from pathlib import Path
+
+          report_path = Path(os.environ["GITLEAKS_REPORT_PATH"])
+          summary_path = Path(os.environ["GITHUB_STEP_SUMMARY"])
+          outcome = os.environ["GITLEAKS_OUTCOME"]
+
+          try:
+              with summary_path.open("a", encoding="utf-8") as summary:
+                  summary.write("## Secret scan (Gitleaks)\n\n")
+
+                  if not report_path.exists():
+                      if outcome == "success":
+                          summary.write("Gitleaks succeeded but did not produce a report. See the scan logs.\n")
+                      else:
+                          summary.write("Gitleaks failed before producing a report. See the scan logs.\n")
+                  else:
+                      findings = json.loads(report_path.read_text(encoding="utf-8"))
+                      if not isinstance(findings, list):
+                          raise ValueError("Unexpected Gitleaks report format.")
+
+                      if not findings and outcome == "success":
+                          summary.write("No potential secrets detected.\n")
+                      elif not findings:
+                          summary.write("The scan failed with no findings in its report. See the scan logs.\n")
+                      else:
+                          summary.write(f"Found **{len(findings)} potential secret(s)**. Secret values are omitted.\n\n")
+                          summary.write("| Rule | File | Line |\n")
+                          summary.write("| --- | --- | --- |\n")
+                          for finding in findings:
+                              cells = (
+                                  finding.get("RuleID", "Unknown"),
+                                  finding.get("File", "Unknown"),
+                                  finding.get("StartLine", "Unknown"),
+                              )
+                              safe_cells = [
+                                  html.escape(str(cell))
+                                  .replace("|", "\\|")
+                                  .replace("`", "'")
+                                  .replace("\n", " ")
+                                  .replace("\r", " ")
+                                  for cell in cells
+                              ]
+                              summary.write("| " + " | ".join(safe_cells) + " |\n")
+          finally:
+              report_path.unlink(missing_ok=True)
+          PY
 
   dependency-audit:
     name: Dependency Audit
