@@ -29,6 +29,8 @@ jobs:
   secret-scan:
     name: Secret Scan
     runs-on: ubuntu-latest
+    outputs:
+      report: ${{ steps.secret-summary.outputs.report }}
     # Keep a stuck job from consuming runner time indefinitely.
     timeout-minutes: 10
 
@@ -53,12 +55,14 @@ jobs:
             .
 
       - name: Add secret scan report to job summary
+        id: secret-summary
         if: always()
         env:
           GITLEAKS_OUTCOME: ${{ steps.gitleaks.outcome }}
           GITLEAKS_REPORT_PATH: ${{ runner.temp }}/gitleaks-report.json
         run: |
           python3 - <<'PY'
+          import base64
           import html
           import json
           import os
@@ -67,44 +71,58 @@ jobs:
           report_path = Path(os.environ["GITLEAKS_REPORT_PATH"])
           summary_path = Path(os.environ["GITHUB_STEP_SUMMARY"])
           outcome = os.environ["GITLEAKS_OUTCOME"]
+          report_lines = ["## Secret scan (Gitleaks)", ""]
 
           try:
-              with summary_path.open("a", encoding="utf-8") as summary:
-                  summary.write("## Secret scan (Gitleaks)\n\n")
+              if not report_path.exists():
+                  message = (
+                      "Gitleaks succeeded but did not produce a report. See the scan logs."
+                      if outcome == "success"
+                      else "Gitleaks failed before producing a report. See the scan logs."
+                  )
+                  report_lines.append(message)
+              else:
+                  findings = json.loads(report_path.read_text(encoding="utf-8"))
+                  if not isinstance(findings, list):
+                      raise ValueError("Unexpected Gitleaks report format.")
 
-                  if not report_path.exists():
-                      if outcome == "success":
-                          summary.write("Gitleaks succeeded but did not produce a report. See the scan logs.\n")
-                      else:
-                          summary.write("Gitleaks failed before producing a report. See the scan logs.\n")
+                  if not findings and outcome == "success":
+                      report_lines.append("No potential secrets detected.")
+                  elif not findings:
+                      report_lines.append("The scan failed with no findings in its report. See the scan logs.")
                   else:
-                      findings = json.loads(report_path.read_text(encoding="utf-8"))
-                      if not isinstance(findings, list):
-                          raise ValueError("Unexpected Gitleaks report format.")
+                      report_lines.extend(
+                          [
+                              f"Found **{len(findings)} potential secret(s)**. Secret values are omitted.",
+                              "",
+                              "| Rule | File | Line |",
+                              "| --- | --- | --- |",
+                          ]
+                      )
+                      for finding in findings[:25]:
+                          cells = (
+                              finding.get("RuleID", "Unknown"),
+                              finding.get("File", "Unknown"),
+                              finding.get("StartLine", "Unknown"),
+                          )
+                          safe_cells = [
+                              html.escape(str(cell))
+                              .replace("|", "\\|")
+                              .replace("`", "'")
+                              .replace("\n", " ")
+                              .replace("\r", " ")
+                              for cell in cells
+                          ]
+                          report_lines.append("| " + " | ".join(safe_cells) + " |")
+                      if len(findings) > 25:
+                          report_lines.extend(["", f"Showing 25 of {len(findings)} findings."])
 
-                      if not findings and outcome == "success":
-                          summary.write("No potential secrets detected.\n")
-                      elif not findings:
-                          summary.write("The scan failed with no findings in its report. See the scan logs.\n")
-                      else:
-                          summary.write(f"Found **{len(findings)} potential secret(s)**. Secret values are omitted.\n\n")
-                          summary.write("| Rule | File | Line |\n")
-                          summary.write("| --- | --- | --- |\n")
-                          for finding in findings:
-                              cells = (
-                                  finding.get("RuleID", "Unknown"),
-                                  finding.get("File", "Unknown"),
-                                  finding.get("StartLine", "Unknown"),
-                              )
-                              safe_cells = [
-                                  html.escape(str(cell))
-                                  .replace("|", "\\|")
-                                  .replace("`", "'")
-                                  .replace("\n", " ")
-                                  .replace("\r", " ")
-                                  for cell in cells
-                              ]
-                              summary.write("| " + " | ".join(safe_cells) + " |\n")
+              report = "\n".join(report_lines) + "\n"
+              with summary_path.open("a", encoding="utf-8") as summary:
+                  summary.write(report)
+              encoded_report = base64.b64encode(report.encode("utf-8")).decode("ascii")
+              with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+                  output.write(f"report={encoded_report}\n")
           finally:
               report_path.unlink(missing_ok=True)
           PY
@@ -112,6 +130,8 @@ jobs:
   dependency-audit:
     name: Dependency Audit
     runs-on: ubuntu-latest
+    outputs:
+      report: ${{ steps.audit-summary.outputs.report }}
     # Keep a stuck job from consuming runner time indefinitely.
     timeout-minutes: 10
 
@@ -139,58 +159,75 @@ jobs:
           --output pip-audit-report.json
 
       - name: Add audit report to job summary
+        id: audit-summary
         if: always()
         env:
           AUDIT_OUTCOME: ${{ steps.audit.outcome }}
         run: |
           python - <<'PY'
+          import base64
+          import html
           import json
           import os
           from pathlib import Path
 
           report_path = Path("pip-audit-report.json")
           summary_path = Path(os.environ["GITHUB_STEP_SUMMARY"])
+          report_lines = ["## Python dependency audit", ""]
 
-          with summary_path.open("a", encoding="utf-8") as summary:
-              summary.write("## Python dependency audit\n\n")
-
-              if not report_path.exists():
-                  if os.environ["AUDIT_OUTCOME"] == "success":
-                      summary.write("Audit succeeded, but no report file was produced.\n")
-                  else:
-                      summary.write("Audit failed before producing a report. See the audit step logs.\n")
+          if not report_path.exists():
+              if os.environ["AUDIT_OUTCOME"] == "success":
+                  report_lines.append("Audit succeeded, but no report file was produced.")
               else:
-                  report = json.loads(report_path.read_text(encoding="utf-8"))
-                  dependencies = report.get("dependencies", [])
-                  findings = [
-                      (dependency, vulnerability)
-                      for dependency in dependencies
-                      for vulnerability in dependency.get("vulns", [])
-                  ]
+                  report_lines.append("Audit failed before producing a report. See the audit step logs.")
+          else:
+              report = json.loads(report_path.read_text(encoding="utf-8"))
+              dependencies = report.get("dependencies", [])
+              findings = [
+                  (dependency, vulnerability)
+                  for dependency in dependencies
+                  for vulnerability in dependency.get("vulns", [])
+              ]
 
-                  if findings:
-                      summary.write(f"Found **{len(findings)} vulnerability finding(s)**.\n\n")
-                      summary.write("| Package | Version | Advisory | Fix versions |\n")
-                      summary.write("| --- | --- | --- | --- |\n")
-                      for dependency, vulnerability in findings:
-                          fix_versions = ", ".join(vulnerability.get("fix_versions") or []) or "No fix listed"
-                          cells = (
-                              dependency.get("name", "Unknown"),
-                              dependency.get("version", "Unknown"),
-                              vulnerability.get("id", "Unknown"),
-                              fix_versions,
-                          )
-                          escaped_cells = [
-                              str(cell).replace("|", "\\|").replace("\n", " ").replace("\r", " ")
-                              for cell in cells
-                          ]
-                          summary.write("| " + " | ".join(escaped_cells) + " |\n")
-                  elif os.environ["AUDIT_OUTCOME"] == "success":
-                      summary.write(
-                          f"No known vulnerabilities found across {len(dependencies)} dependencies.\n"
+              if findings:
+                  report_lines.extend(
+                      [
+                          f"Found **{len(findings)} vulnerability finding(s)**.",
+                          "",
+                          "| Package | Version | Advisory | Fix versions |",
+                          "| --- | --- | --- | --- |",
+                      ]
+                  )
+                  for dependency, vulnerability in findings[:25]:
+                      fix_versions = ", ".join(vulnerability.get("fix_versions") or []) or "No fix listed"
+                      cells = (
+                          dependency.get("name", "Unknown"),
+                          dependency.get("version", "Unknown"),
+                          vulnerability.get("id", "Unknown"),
+                          fix_versions,
                       )
-                  else:
-                      summary.write("The audit failed. See the audit step logs for details.\n")
+                      safe_cells = [
+                          html.escape(str(cell)).replace("|", "\\|").replace("\n", " ").replace("\r", " ")
+                          for cell in cells
+                      ]
+                      report_lines.append("| " + " | ".join(safe_cells) + " |")
+                  if len(findings) > 25:
+                      report_lines.extend(
+                          ["", f"Showing 25 of {len(findings)} findings; see the JSON artifact for all results."]
+                      )
+              elif os.environ["AUDIT_OUTCOME"] == "success":
+                  report_lines.append(
+                      f"No known vulnerabilities found across {len(dependencies)} dependencies."
+                  )
+              else:
+                  report_lines.append("The audit failed. See the audit step logs for details.")
+
+          report_text = "\n".join(report_lines) + "\n"
+          with summary_path.open("a", encoding="utf-8") as summary:
+              summary.write(report_text)
+          encoded_report = base64.b64encode(report_text.encode("utf-8")).decode("ascii")
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+              output.write(f"report={encoded_report}\n")
           PY
 
       - name: Upload dependency audit report
@@ -200,3 +237,80 @@ jobs:
           name: pip-audit-report
           path: pip-audit-report.json
           if-no-files-found: ignore
+
+  pr-report:
+    name: PR Security Report
+    if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    needs:
+      - secret-scan
+      - dependency-audit
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+
+    steps:
+      - name: Create or update PR security report
+        uses: actions/github-script@v9
+        env:
+          SECRET_SCAN_RESULT: ${{ needs['secret-scan'].result }}
+          SECRET_SCAN_REPORT: ${{ needs['secret-scan'].outputs.report }}
+          DEPENDENCY_AUDIT_RESULT: ${{ needs['dependency-audit'].result }}
+          DEPENDENCY_AUDIT_REPORT: ${{ needs['dependency-audit'].outputs.report }}
+        with:
+          script: |
+            const marker = '<!-- finstream-security-report -->';
+            const decode = (encoded) =>
+              encoded
+                ? Buffer.from(encoded, 'base64').toString('utf8')
+                : 'No report summary was produced; inspect the corresponding job logs.';
+            const icon = (result) =>
+              result === 'success' ? '✅' : result === 'failure' ? '❌' : '⚠️';
+
+            const { owner, repo } = context.repo;
+            const runUrl = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
+            const body = [
+              marker,
+              '# FinStream Security Report',
+              '',
+              `Run: [View workflow results](${runUrl})`,
+              '',
+              `## ${icon(process.env.SECRET_SCAN_RESULT)} Secret Scan — ${process.env.SECRET_SCAN_RESULT}`,
+              '',
+              decode(process.env.SECRET_SCAN_REPORT),
+              '',
+              `## ${icon(process.env.DEPENDENCY_AUDIT_RESULT)} Dependency Audit — ${process.env.DEPENDENCY_AUDIT_RESULT}`,
+              '',
+              decode(process.env.DEPENDENCY_AUDIT_REPORT),
+            ].join('\n');
+
+            const issue_number = context.issue.number;
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner,
+              repo,
+              issue_number,
+              per_page: 100,
+            });
+            const existing = comments.find(
+              (comment) =>
+                comment.user?.login === 'github-actions[bot]' &&
+                comment.body?.includes(marker),
+            );
+
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner,
+                repo,
+                comment_id: existing.id,
+                body,
+              });
+              core.info('Updated the existing FinStream security report comment.');
+            } else {
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number,
+                body,
+              });
+              core.info('Created the FinStream security report comment.');
+            }
