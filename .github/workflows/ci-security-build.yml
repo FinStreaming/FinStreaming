@@ -263,6 +263,8 @@ jobs:
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: finstream/source-simulator:ci
+          version: v0.77.0
+          scanners: vuln
           format: json
           output: trivy-image-report.json
           exit-code: "1"
