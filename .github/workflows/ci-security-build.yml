@@ -1,0 +1,439 @@
+name: Security and Container Validation
+
+on:
+  pull_request:
+    # Run for contributions targeting the protected main branch.
+    branches:
+      - main
+    # Re-run when a PR is opened, updated, reopened, or marked ready for review.
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - ready_for_review
+  push:
+    # Also validate changes pushed directly to the protected branch.
+    branches:
+      - main
+  # Allows maintainers to run the workflow manually for validation.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  secret-scan:
+    name: Secret Scan
+    runs-on: ubuntu-latest
+    outputs:
+      report: ${{ steps.secret-summary.outputs.report }}
+    # Keep a stuck job from consuming runner time indefinitely.
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # Fetch all history for secret scanning
+
+      - name: Scan repository with Gitleaks
+        id: gitleaks
+        uses: docker://ghcr.io/gitleaks/gitleaks:v8.30.1
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: safe.directory
+          GIT_CONFIG_VALUE_0: /github/workspace
+        with:
+          args: >-
+            git --redact
+            --report-format json
+            --report-path /github/runner_temp/gitleaks-report.json
+            .
+
+      - name: Add secret scan report to job summary
+        id: secret-summary
+        if: always()
+        env:
+          GITLEAKS_OUTCOME: ${{ steps.gitleaks.outcome }}
+          GITLEAKS_REPORT_PATH: ${{ runner.temp }}/gitleaks-report.json
+        run: |
+          python3 - <<'PY'
+          import base64
+          import html
+          import json
+          import os
+          from pathlib import Path
+
+          report_path = Path(os.environ["GITLEAKS_REPORT_PATH"])
+          summary_path = Path(os.environ["GITHUB_STEP_SUMMARY"])
+          outcome = os.environ["GITLEAKS_OUTCOME"]
+          report_lines = ["## Secret scan (Gitleaks)", ""]
+
+          try:
+              if not report_path.exists():
+                  message = (
+                      "Gitleaks succeeded but did not produce a report. See the scan logs."
+                      if outcome == "success"
+                      else "Gitleaks failed before producing a report. See the scan logs."
+                  )
+                  report_lines.append(message)
+              else:
+                  findings = json.loads(report_path.read_text(encoding="utf-8"))
+                  if not isinstance(findings, list):
+                      raise ValueError("Unexpected Gitleaks report format.")
+
+                  if not findings and outcome == "success":
+                      report_lines.append("No potential secrets detected.")
+                  elif not findings:
+                      report_lines.append("The scan failed with no findings in its report. See the scan logs.")
+                  else:
+                      report_lines.extend(
+                          [
+                              f"Found **{len(findings)} potential secret(s)**. Secret values are omitted.",
+                              "",
+                              "| Rule | File | Line |",
+                              "| --- | --- | --- |",
+                          ]
+                      )
+                      for finding in findings[:25]:
+                          cells = (
+                              finding.get("RuleID", "Unknown"),
+                              finding.get("File", "Unknown"),
+                              finding.get("StartLine", "Unknown"),
+                          )
+                          safe_cells = [
+                              html.escape(str(cell))
+                              .replace("|", "\\|")
+                              .replace("`", "'")
+                              .replace("\n", " ")
+                              .replace("\r", " ")
+                              for cell in cells
+                          ]
+                          report_lines.append("| " + " | ".join(safe_cells) + " |")
+                      if len(findings) > 25:
+                          report_lines.extend(["", f"Showing 25 of {len(findings)} findings."])
+
+              report = "\n".join(report_lines) + "\n"
+              with summary_path.open("a", encoding="utf-8") as summary:
+                  summary.write(report)
+              encoded_report = base64.b64encode(report.encode("utf-8")).decode("ascii")
+              with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+                  output.write(f"report={encoded_report}\n")
+          finally:
+              report_path.unlink(missing_ok=True)
+          PY
+
+  dependency-audit:
+    name: Dependency Audit
+    runs-on: ubuntu-latest
+    outputs:
+      report: ${{ steps.audit-summary.outputs.report }}
+    # Keep a stuck job from consuming runner time indefinitely.
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install pinned pip-audit
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pip-audit==2.10.1
+
+      - name: Audit declared dependencies
+        id: audit
+        run: >-
+          python -m pip_audit
+          -r requirements-dev.txt
+          --strict
+          --format json
+          --output pip-audit-report.json
+
+      - name: Add audit report to job summary
+        id: audit-summary
+        if: always()
+        env:
+          AUDIT_OUTCOME: ${{ steps.audit.outcome }}
+        run: |
+          python - <<'PY'
+          import base64
+          import html
+          import json
+          import os
+          from pathlib import Path
+
+          report_path = Path("pip-audit-report.json")
+          summary_path = Path(os.environ["GITHUB_STEP_SUMMARY"])
+          report_lines = ["## Python dependency audit", ""]
+
+          if not report_path.exists():
+              if os.environ["AUDIT_OUTCOME"] == "success":
+                  report_lines.append("Audit succeeded, but no report file was produced.")
+              else:
+                  report_lines.append("Audit failed before producing a report. See the audit step logs.")
+          else:
+              report = json.loads(report_path.read_text(encoding="utf-8"))
+              dependencies = report.get("dependencies", [])
+              findings = [
+                  (dependency, vulnerability)
+                  for dependency in dependencies
+                  for vulnerability in dependency.get("vulns", [])
+              ]
+
+              if findings:
+                  report_lines.extend(
+                      [
+                          f"Found **{len(findings)} vulnerability finding(s)**.",
+                          "",
+                          "| Package | Version | Advisory | Fix versions |",
+                          "| --- | --- | --- | --- |",
+                      ]
+                  )
+                  for dependency, vulnerability in findings[:25]:
+                      fix_versions = ", ".join(vulnerability.get("fix_versions") or []) or "No fix listed"
+                      cells = (
+                          dependency.get("name", "Unknown"),
+                          dependency.get("version", "Unknown"),
+                          vulnerability.get("id", "Unknown"),
+                          fix_versions,
+                      )
+                      safe_cells = [
+                          html.escape(str(cell)).replace("|", "\\|").replace("\n", " ").replace("\r", " ")
+                          for cell in cells
+                      ]
+                      report_lines.append("| " + " | ".join(safe_cells) + " |")
+                  if len(findings) > 25:
+                      report_lines.extend(
+                          ["", f"Showing 25 of {len(findings)} findings; see the JSON artifact for all results."]
+                      )
+              elif os.environ["AUDIT_OUTCOME"] == "success":
+                  report_lines.append(
+                      f"No known vulnerabilities found across {len(dependencies)} dependencies."
+                  )
+              else:
+                  report_lines.append("The audit failed. See the audit step logs for details.")
+
+          report_text = "\n".join(report_lines) + "\n"
+          with summary_path.open("a", encoding="utf-8") as summary:
+              summary.write(report_text)
+          encoded_report = base64.b64encode(report_text.encode("utf-8")).decode("ascii")
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+              output.write(f"report={encoded_report}\n")
+          PY
+
+      - name: Upload dependency audit report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: pip-audit-report
+          path: pip-audit-report.json
+          if-no-files-found: ignore
+
+  container-validation:
+    name: Container Build and Scan
+    runs-on: ubuntu-latest
+    outputs:
+      report: ${{ steps.container-summary.outputs.report }}
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Build Source Simulator image
+        id: docker-build
+        run: >-
+          docker build
+          --pull
+          --tag finstream/source-simulator:ci
+          --file services/source-simulator/Dockerfile
+          services/source-simulator
+
+      - name: Scan image with Trivy
+        id: trivy
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: finstream/source-simulator:ci
+          version: v0.77.0
+          scanners: vuln
+          format: json
+          output: trivy-image-report.json
+          exit-code: "1"
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: CRITICAL,HIGH
+
+      - name: Add container validation result to job summary
+        id: container-summary
+        if: always()
+        env:
+          BUILD_OUTCOME: ${{ steps.docker-build.outcome }}
+          TRIVY_OUTCOME: ${{ steps.trivy.outcome }}
+        run: |
+          python3 - <<'PY'
+          import base64
+          import html
+          import json
+          import os
+          from pathlib import Path
+
+          lines = [
+              "## Source Simulator container validation",
+              "",
+              f"- Docker build: **{os.environ['BUILD_OUTCOME']}**",
+              f"- Trivy scan: **{os.environ['TRIVY_OUTCOME']}**",
+              "",
+          ]
+          report_path = Path("trivy-image-report.json")
+          if not report_path.exists():
+              lines.append("Trivy did not produce a report. See the scan logs.")
+          else:
+              report = json.loads(report_path.read_text(encoding="utf-8"))
+              findings = [
+                  vulnerability
+                  for result in report.get("Results") or []
+                  for vulnerability in result.get("Vulnerabilities") or []
+                  if vulnerability.get("Severity") in {"CRITICAL", "HIGH"}
+              ]
+
+              if findings:
+                  lines.extend(
+                      [
+                          f"Found **{len(findings)} high or critical vulnerability finding(s)**.",
+                          "",
+                          "| Package | Installed | Fixed in | Advisory | Severity |",
+                          "| --- | --- | --- | --- | --- |",
+                      ]
+                  )
+                  for finding in findings[:25]:
+                      cells = (
+                          finding.get("PkgName", "Unknown"),
+                          finding.get("InstalledVersion", "Unknown"),
+                          finding.get("FixedVersion") or "No fix listed",
+                          finding.get("VulnerabilityID", "Unknown"),
+                          finding.get("Severity", "Unknown"),
+                      )
+                      safe_cells = [
+                          html.escape(str(cell))
+                          .replace("|", "\\|")
+                          .replace("\n", " ")
+                          .replace("\r", " ")
+                          for cell in cells
+                      ]
+                      lines.append("| " + " | ".join(safe_cells) + " |")
+                  if len(findings) > 25:
+                      lines.extend(["", f"Showing 25 of {len(findings)} findings."])
+              elif os.environ["TRIVY_OUTCOME"] == "success":
+                  lines.append("No high or critical vulnerabilities found.")
+              else:
+                  lines.append("The scan failed without reportable findings. See the Trivy step logs.")
+
+          report_text = "\n".join(lines) + "\n"
+          with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
+              summary.write(report_text)
+
+          encoded_report = base64.b64encode(report_text.encode("utf-8")).decode("ascii")
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+              output.write(f"report={encoded_report}\n")
+          PY
+
+      - name: Upload Trivy image report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: trivy-image-report
+          path: trivy-image-report.json
+          if-no-files-found: ignore
+
+  pr-report:
+    name: PR Security Report
+    if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    needs:
+      - secret-scan
+      - dependency-audit
+      - container-validation
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+
+    steps:
+      - name: Create or update PR security report
+        uses: actions/github-script@v9
+        env:
+          SECRET_SCAN_RESULT: ${{ needs['secret-scan'].result }}
+          SECRET_SCAN_REPORT: ${{ needs['secret-scan'].outputs.report }}
+          DEPENDENCY_AUDIT_RESULT: ${{ needs['dependency-audit'].result }}
+          DEPENDENCY_AUDIT_REPORT: ${{ needs['dependency-audit'].outputs.report }}
+          CONTAINER_RESULT: ${{ needs['container-validation'].result }}
+          CONTAINER_REPORT: ${{ needs['container-validation'].outputs.report }}
+        with:
+          script: |
+            const marker = '<!-- finstream-security-report -->';
+            const decode = (encoded) =>
+              encoded
+                ? Buffer.from(encoded, 'base64').toString('utf8')
+                : 'No report summary was produced; inspect the corresponding job logs.';
+            const icon = (result) =>
+              result === 'success' ? '✅' : result === 'failure' ? '❌' : '⚠️';
+
+            const { owner, repo } = context.repo;
+            const runUrl = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
+            const body = [
+              marker,
+              '# FinStream Security Report',
+              '',
+              `Run: [View workflow results](${runUrl})`,
+              '',
+              `## ${icon(process.env.SECRET_SCAN_RESULT)} Secret Scan — ${process.env.SECRET_SCAN_RESULT}`,
+              '',
+              decode(process.env.SECRET_SCAN_REPORT),
+              '',
+              `## ${icon(process.env.DEPENDENCY_AUDIT_RESULT)} Dependency Audit — ${process.env.DEPENDENCY_AUDIT_RESULT}`,
+              '',
+              decode(process.env.DEPENDENCY_AUDIT_REPORT),
+              '',
+              `## ${icon(process.env.CONTAINER_RESULT)} Container Build and Scan — ${process.env.CONTAINER_RESULT}`,
+              '',
+              decode(process.env.CONTAINER_REPORT),
+            ].join('\n');
+
+            const issue_number = context.issue.number;
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner,
+              repo,
+              issue_number,
+              per_page: 100,
+            });
+            const existing = comments.find(
+              (comment) =>
+                comment.user?.login === 'github-actions[bot]' &&
+                comment.body?.includes(marker),
+            );
+
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner,
+                repo,
+                comment_id: existing.id,
+                body,
+              });
+              core.info('Updated the existing FinStream security report comment.');
+            } else {
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number,
+                body,
+              });
+              core.info('Created the FinStream security report comment.');
+            }
