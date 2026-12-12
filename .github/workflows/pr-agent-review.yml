@@ -27,7 +27,7 @@ jobs:
 
     steps:
       - name: Run PR-Agent
-        uses: the-pr-agent/pr-agent@v0.50.0
+        uses: the-pr-agent/pr-agent@v0.51.0
 
         
         env:
