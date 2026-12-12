@@ -238,12 +238,127 @@ jobs:
           path: pip-audit-report.json
           if-no-files-found: ignore
 
+  container-validation:
+    name: Container Build and Scan
+    runs-on: ubuntu-latest
+    outputs:
+      report: ${{ steps.container-summary.outputs.report }}
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Build Source Simulator image
+        id: docker-build
+        run: >-
+          docker build
+          --pull
+          --tag finstream/source-simulator:ci
+          --file services/source-simulator/Dockerfile
+          services/source-simulator
+
+      - name: Scan image with Trivy
+        id: trivy
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: finstream/source-simulator:ci
+          format: json
+          output: trivy-image-report.json
+          exit-code: "1"
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: CRITICAL,HIGH
+
+      - name: Add container validation result to job summary
+        id: container-summary
+        if: always()
+        env:
+          BUILD_OUTCOME: ${{ steps.docker-build.outcome }}
+          TRIVY_OUTCOME: ${{ steps.trivy.outcome }}
+        run: |
+          python3 - <<'PY'
+          import base64
+          import html
+          import json
+          import os
+          from pathlib import Path
+
+          lines = [
+              "## Source Simulator container validation",
+              "",
+              f"- Docker build: **{os.environ['BUILD_OUTCOME']}**",
+              f"- Trivy scan: **{os.environ['TRIVY_OUTCOME']}**",
+              "",
+          ]
+          report_path = Path("trivy-image-report.json")
+          if not report_path.exists():
+              lines.append("Trivy did not produce a report. See the scan logs.")
+          else:
+              report = json.loads(report_path.read_text(encoding="utf-8"))
+              findings = [
+                  vulnerability
+                  for result in report.get("Results") or []
+                  for vulnerability in result.get("Vulnerabilities") or []
+                  if vulnerability.get("Severity") in {"CRITICAL", "HIGH"}
+              ]
+
+              if findings:
+                  lines.extend(
+                      [
+                          f"Found **{len(findings)} high or critical vulnerability finding(s)**.",
+                          "",
+                          "| Package | Installed | Fixed in | Advisory | Severity |",
+                          "| --- | --- | --- | --- | --- |",
+                      ]
+                  )
+                  for finding in findings[:25]:
+                      cells = (
+                          finding.get("PkgName", "Unknown"),
+                          finding.get("InstalledVersion", "Unknown"),
+                          finding.get("FixedVersion") or "No fix listed",
+                          finding.get("VulnerabilityID", "Unknown"),
+                          finding.get("Severity", "Unknown"),
+                      )
+                      safe_cells = [
+                          html.escape(str(cell))
+                          .replace("|", "\\|")
+                          .replace("\n", " ")
+                          .replace("\r", " ")
+                          for cell in cells
+                      ]
+                      lines.append("| " + " | ".join(safe_cells) + " |")
+                  if len(findings) > 25:
+                      lines.extend(["", f"Showing 25 of {len(findings)} findings."])
+              elif os.environ["TRIVY_OUTCOME"] == "success":
+                  lines.append("No high or critical vulnerabilities found.")
+              else:
+                  lines.append("The scan failed without reportable findings. See the Trivy step logs.")
+
+          report_text = "\n".join(lines) + "\n"
+          with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
+              summary.write(report_text)
+
+          encoded_report = base64.b64encode(report_text.encode("utf-8")).decode("ascii")
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+              output.write(f"report={encoded_report}\n")
+          PY
+
+      - name: Upload Trivy image report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: trivy-image-report
+          path: trivy-image-report.json
+          if-no-files-found: ignore
+
   pr-report:
     name: PR Security Report
     if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
     needs:
       - secret-scan
       - dependency-audit
+      - container-validation
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -257,6 +372,8 @@ jobs:
           SECRET_SCAN_REPORT: ${{ needs['secret-scan'].outputs.report }}
           DEPENDENCY_AUDIT_RESULT: ${{ needs['dependency-audit'].result }}
           DEPENDENCY_AUDIT_REPORT: ${{ needs['dependency-audit'].outputs.report }}
+          CONTAINER_RESULT: ${{ needs['container-validation'].result }}
+          CONTAINER_REPORT: ${{ needs['container-validation'].outputs.report }}
         with:
           script: |
             const marker = '<!-- finstream-security-report -->';
@@ -282,6 +399,10 @@ jobs:
               `## ${icon(process.env.DEPENDENCY_AUDIT_RESULT)} Dependency Audit — ${process.env.DEPENDENCY_AUDIT_RESULT}`,
               '',
               decode(process.env.DEPENDENCY_AUDIT_REPORT),
+              '',
+              `## ${icon(process.env.CONTAINER_RESULT)} Container Build and Scan — ${process.env.CONTAINER_RESULT}`,
+              '',
+              decode(process.env.CONTAINER_REPORT),
             ].join('\n');
 
             const issue_number = context.issue.number;
