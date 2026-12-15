@@ -6,6 +6,7 @@ from fastapi import FastAPI
 from finstream_api.api.health import router as health_router
 from finstream_api.api.v1.router import router as v1_router
 from finstream_api.core.config import Settings
+from finstream_api.core.errors import register_exception_handlers
 from finstream_api.middleware.correlation import CorrelationIdMiddleware
 
 # AsyncIterator and asynccontextmanager support FASTAPI's startup/shutdown lifespan hook
@@ -31,6 +32,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         version="0.1.0",
         lifespan=lifespan,
     )
+    register_exception_handlers(application)
     application.add_middleware(CorrelationIdMiddleware)
     application.include_router(v1_router, prefix="/api/v1")
     application.include_router(health_router)
