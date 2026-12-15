@@ -1,6 +1,7 @@
 import asyncio
 
 import pytest
+
 from finstream_api.security import (
     Principal,
     SecurityNotConfiguredError,

@@ -78,6 +78,75 @@ and authorization failures must use safe messages and must not expose credential
 token contents, stack traces, SQL, or internal hostnames. Responses and applicable
 logs must carry the request correlation ID.
 
+## Proposed correlation and exception-handling behavior
+
+**Status: Proposed — pending approval.**
+
+The following proposal makes correlation behavior consistent across successful
+responses, validation failures, authorization failures, and unexpected errors.
+It must not be treated as approved until the API and identity owners confirm it.
+
+### Correlation ID
+
+- The request header is `X-Correlation-ID`.
+- A supplied value must be a canonical, hyphenated UUID version 4.
+- Uppercase and lowercase hexadecimal characters are accepted. The API
+  normalizes accepted values to lowercase internally.
+- Braces, URN prefixes, unhyphenated values, UUID versions other than 4, and
+  values with leading or trailing whitespace are rejected. The API does not
+  trim or otherwise repair supplied values.
+- If the header is absent, the API generates a UUID version 4.
+- Every response includes the effective ID in its `X-Correlation-ID` header.
+  For a valid supplied ID, the effective ID is the normalized value.
+- An invalid supplied value returns HTTP `400` with error code
+  `INVALID_CORRELATION_ID`. The invalid value is never echoed in the response
+  or logs; a newly generated UUID version 4 is used as the response correlation
+  ID in both the error envelope and response header.
+- The effective ID is available to request handlers and error handlers for
+  logging and error construction.
+
+### Error responses
+
+Errors use the existing FinStream envelope:
+
+```json
+{
+  "error": {
+    "code": "VALIDATION_ERROR",
+    "message": "The request is invalid.",
+    "correlation_id": "22222222-2222-4222-8222-222222222222"
+  }
+}
+```
+
+Proposed mappings:
+
+| Condition | HTTP status | Error code | Message guidance |
+| --- | --- | --- | --- |
+| Invalid correlation ID | `400` | `INVALID_CORRELATION_ID` | State the required format without echoing the supplied value. |
+| Request validation failure | `422` | `VALIDATION_ERROR` | Use a safe, stable message; optional field details must not expose sensitive input. |
+| Missing or invalid authentication | `401` | `UNAUTHENTICATED` | Do not reveal token-validation details. |
+| Insufficient permission | `403` | `FORBIDDEN` | Use a safe, stable message. |
+| Security dependency not configured | `503` | `SECURITY_NOT_CONFIGURED` | Use the safe message defined by the shared security stub. |
+| Unexpected application error | `500` | `INTERNAL_SERVER_ERROR` | Return a generic message; keep stack traces and internal details out of the response. |
+
+Every error response includes the effective correlation ID in both the error
+envelope and `X-Correlation-ID` response header. Successful response bodies do
+not include the correlation ID. Applicable structured logs may include the
+effective ID, but must not include bearer tokens, credentials, or sensitive
+request values.
+
+### Proposed test expectations
+
+- Missing `X-Correlation-ID` produces a server-generated UUID version 4.
+- A valid supplied UUID version 4 is normalized and returned in the response
+  header.
+- An invalid supplied value returns the controlled `400` envelope and is not
+  echoed; the response carries a separate generated correlation ID.
+- Validation and authorization errors use the standard envelope and carry the
+  effective correlation ID.
+- Unexpected errors return a safe `500` response without exception details.
+
 ## Shared stub behavior
 
 `finstream_api.security.dependencies.require_permissions` is a FastAPI-compatible
@@ -95,7 +164,7 @@ for replacing the stub and testing the agreed `401` and `403` behavior.
 - Bearer-token format, issuer, signature/claim validation, and key management.
 - Mapping human roles to `transactions:read` and `transactions:write`.
 - Idempotency-key format and duplicate-key conflict behavior.
-- Correlation-ID header name and invalid-header behavior.
+- Approval of the proposed correlation-ID and exception-handling behavior above.
 - Transaction event pagination details.
 
 Changes to this interface require agreement from both API and identity owners.
