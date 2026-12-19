@@ -1,4 +1,6 @@
 from fastapi import APIRouter
 
+from finstream_api.api.v1.transactions import router as transactions_router
+
 router = APIRouter()
-# APIRouter lets you group endpoints separately from the main application
+router.include_router(transactions_router)

@@ -8,6 +8,7 @@ from finstream_api.api.v1.router import router as v1_router
 from finstream_api.core.config import Settings
 from finstream_api.core.errors import register_exception_handlers
 from finstream_api.middleware.correlation import CorrelationIdMiddleware
+from finstream_api.services.transactions import UnconfiguredTransactionService
 
 # AsyncIterator and asynccontextmanager support FASTAPI's startup/shutdown lifespan hook
 # For example, you can use asynccontextmanager to create a database connection pool that is shared across all requests, and then close the pool when the application shuts down.
@@ -32,6 +33,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         version="0.1.0",
         lifespan=lifespan,
     )
+    application.state.transaction_service = UnconfiguredTransactionService()
     register_exception_handlers(application)
     application.add_middleware(CorrelationIdMiddleware)
     application.include_router(v1_router, prefix="/api/v1")

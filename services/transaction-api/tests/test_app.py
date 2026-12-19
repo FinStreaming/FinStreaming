@@ -27,6 +27,26 @@ def test_openapi_is_available_and_lifespan_runs():
     openapi = response.json()
     assert openapi["info"]["title"] == "Finstream Test API"
     assert openapi["info"]["version"] == "0.1.0"
+    paths = openapi["paths"]
+    post_transaction = paths["/api/v1/transactions"]["post"]
+    get_transaction = paths["/api/v1/transactions/{transaction_id}"]["get"]
+    assert "201" in post_transaction["responses"]
+    assert "400" in post_transaction["responses"]
+    assert "503" in post_transaction["responses"]
+    assert "200" in get_transaction["responses"]
+    assert "404" in get_transaction["responses"]
+    assert "503" in get_transaction["responses"]
+    request_schema = post_transaction["requestBody"]["content"]["application/json"]["schema"]
+    assert request_schema["$ref"].endswith("/CreateTransactionRequest")
+    idempotency_parameter = next(
+        parameter
+        for parameter in post_transaction["parameters"]
+        if parameter["name"] == "Idempotency-Key"
+    )
+    assert idempotency_parameter["in"] == "header"
+    assert idempotency_parameter["required"] is True
+    response_schema = post_transaction["responses"]["201"]["content"]["application/json"]["schema"]
+    assert response_schema["$ref"].endswith("/TransactionResponse")
 
 
 # The import brings in FastAPI's app type and test client, your settings class, and te factory
