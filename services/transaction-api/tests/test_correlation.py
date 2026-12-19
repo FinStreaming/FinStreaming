@@ -33,6 +33,7 @@ def test_uppercase_correlation_id_is_normalized():
 @pytest.mark.parametrize(
     "invalid_id",
     [
+        "",
         "not-a-uuid",
         "12345",
         "g1234567-89ab-cdef-0123-456789abcdef",  # Invalid hex character
@@ -57,4 +58,5 @@ def test_invalid_correlation_id_returns_safe_error(invalid_id):
     response_id = response.headers["x-correlation-id"]
     assert error["correlation_id"] == response_id
     assert UUID(response_id).version == 4  # Ensure the returned correlation ID is a valid UUIDv4
-    assert invalid_id not in response.text
+    if invalid_id:
+        assert invalid_id not in response.text

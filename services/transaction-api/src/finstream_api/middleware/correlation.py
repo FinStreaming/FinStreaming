@@ -15,7 +15,7 @@ class CorrelationIdMiddleware(BaseHTTPMiddleware):
         correlation_id = request.headers.get(CORRELATION_ID_HEADER)
 
         # If no correlation ID is provided, generate a new UUIDv4
-        if not correlation_id:
+        if correlation_id is None:
             correlation_id = str(uuid4())
         else:
             # Normalize the correlation ID to lowercase
@@ -33,6 +33,7 @@ class CorrelationIdMiddleware(BaseHTTPMiddleware):
                         "code": "INVALID_CORRELATION_ID",
                         "message": "The provided correlation ID is invalid.",
                         "correlation_id": str(uuid4()),  # Generate a new safe correlation ID
+                        "details": [],
                     }
                 }
                 return JSONResponse(
