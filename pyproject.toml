@@ -16,7 +16,7 @@ target-version = "py312"
 # Enforce a maximum line width of 100 characters.
 line-length = 100
 # Import roots used to identify first-party modules for import sorting.
-src = [".", "services/source-simulator/src"]
+src = [".", "services/source-simulator/src", "services/transaction-api/src"]
 
 # Ruff lint rules applied across the repository.
 [tool.ruff.lint]

@@ -4,7 +4,11 @@
 # Source Simulator runtime dependencies needed to run its tests
 -r services/source-simulator/requirements.txt
 
+# Transaction API runtime dependencies for local development and testing
+-r services/transaction-api/requirements.txt
+
 # Shared test and coverage tools
 pytest==9.2.0
 pytest-cov==7.1.0
 coverage==7.18.0
+httpx2==2.18.1

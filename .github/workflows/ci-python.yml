@@ -83,6 +83,41 @@ jobs:
           path: coverage.xml
           if-no-files-found: ignore
 
+  transaction-api:
+    name: Transaction API
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+            services/transaction-api/requirements.txt
+
+      - name: Install development dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-dev.txt
+
+      - name: Ruff lint
+        run: python -m ruff check services/transaction-api
+
+      - name: Ruff format check
+        run: python -m ruff format --check services/transaction-api
+
+      - name: Run Transaction API tests
+        env:
+          PYTHONPATH: services/transaction-api/src
+        run: python -m pytest services/transaction-api/tests -q
+
   # Keep the existing suite independent so its result is visible separately.
   pr-review-tests:
     name: PR Review Tests
