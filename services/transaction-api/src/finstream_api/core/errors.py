@@ -4,7 +4,11 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from finstream_api.security import SecurityNotConfiguredError
+from finstream_api.security.contracts import (
+    ForbiddenError,
+    SecurityNotConfiguredError,
+    UnauthenticatedError,
+)
 from finstream_api.services.idempotency import (
     IdempotencyKeyRequiredError,
     InvalidIdempotencyKeyError,
@@ -71,6 +75,42 @@ async def handle_security_not_configured(
     return create_error_response(
         request,
         status_code=503,
+        code=exception.error_code,
+        message=exception.safe_message,
+    )
+
+
+async def handle_unauthenticated(
+    request: Request,
+    exception: UnauthenticatedError,
+) -> JSONResponse:
+    """Handle authentication failures without exposing verification details."""
+    logger.warning(
+        "Authentication failed",
+        extra={"correlation_id": request.state.correlation_id},
+    )
+    response = create_error_response(
+        request,
+        status_code=401,
+        code=exception.error_code,
+        message=exception.safe_message,
+    )
+    response.headers["WWW-Authenticate"] = "Bearer"
+    return response
+
+
+async def handle_forbidden(
+    request: Request,
+    exception: ForbiddenError,
+) -> JSONResponse:
+    """Handle authorization failures with a safe error response."""
+    logger.warning(
+        "Authorization denied",
+        extra={"correlation_id": request.state.correlation_id},
+    )
+    return create_error_response(
+        request,
+        status_code=403,
         code=exception.error_code,
         message=exception.safe_message,
     )
@@ -180,6 +220,8 @@ def register_exception_handlers(app: FastAPI) -> None:
     """Register global exception handlers for the FastAPI application."""
     app.add_exception_handler(RequestValidationError, handle_validation_error)
     app.add_exception_handler(SecurityNotConfiguredError, handle_security_not_configured)
+    app.add_exception_handler(UnauthenticatedError, handle_unauthenticated)
+    app.add_exception_handler(ForbiddenError, handle_forbidden)
     app.add_exception_handler(Exception, handle_unexpected_error)
     app.add_exception_handler(TransactionNotFoundError, handle_transaction_not_found)
     app.add_exception_handler(PersistenceNotConfiguredError, handle_persistence_not_configured)

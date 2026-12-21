@@ -3,9 +3,11 @@
 ## Status and scope
 
 This document defines the shared interface between the transaction API and
-identity/authorization implementation. It does not select a token-verification
-mechanism or implement authentication. Those decisions must be recorded in an
-approved ADR before the identity implementation is considered complete.
+identity/authorization implementation. The initial non-production
+authentication profile and role-to-permission mapping are approved in
+[ADR-014](../architecture/ADR-014-initial-development-authentication-and-api-authorization.md).
+The implementation must preserve this interface while keeping token
+verification and key management outside route handlers.
 
 The interface supports independent API and identity development. The API may
 override the dependency in tests; the shared stub must never authorize a request
@@ -46,18 +48,66 @@ The transaction API uses these permissions:
 | Retrieve a transaction | `transactions:read` |
 | Retrieve a transaction event timeline | `transactions:read` |
 
-Health and readiness endpoints are public. The mapping from human roles to
-these permissions is not defined by this interface and must be approved
-separately.
+Health and readiness endpoints are public. The approved initial mapping from
+roles to effective permissions is defined in the security profile below and
+ADR-014.
 
 ## Authentication and authorization behavior
 
 - Bearer-token authentication is the agreed API authentication style.
 - Missing or invalid credentials return HTTP `401`.
 - An authenticated principal without the required permission returns HTTP `403`.
-- The token-verification mechanism and role-to-permission mapping are not
-  specified here; record and approve those decisions in an ADR.
+- Authorization requires all permissions requested by
+  `require_permissions(*permissions)`. Declaring no permissions is a
+  programming/configuration error.
+- Effective permissions are derived by the server from recognized roles.
+  Token-provided permissions must not override server policy.
+- Security that is not safely configured fails closed with
+  `503 SECURITY_NOT_CONFIGURED`.
 - Never log bearer tokens or expose them in errors.
+
+## Approved non-production security profile
+
+**Status: Approved for local development, testing, and non-production only.**
+See [ADR-014](../architecture/ADR-014-initial-development-authentication-and-api-authorization.md)
+for the full decision and scope. This profile is not approved for production.
+
+The API accepts signed JWT bearer tokens with the following profile:
+
+| Property | Approved value |
+| --- | --- |
+| Issuer (`iss`) | `finstream-dev` |
+| Audience (`aud`) | `finstream-transaction-api` |
+| Algorithm | `RS256` only |
+| Signing key | RSA private key, minimum 2048 bits |
+| Verification key | Corresponding public key configured independently of API source code |
+| Key identifier | Required `kid` header |
+| Maximum access-token lifetime | 15 minutes |
+| Maximum clock skew | 60 seconds |
+| Required claims | `iss`, `aud`, `sub`, `iat`, `nbf`, `exp`, `jti`, and `roles` |
+
+The verifier validates the signature, algorithm, issuer, audience, `kid`,
+required claims, time validity, and recognized roles. Key selection is by
+`kid`; key rotation requires a controlled overlap period during which old and
+new public verification keys are available. Private signing keys remain outside
+the repository and must never be logged. Unknown roles fail authentication.
+The `jti` claim is required; revocation and replay prevention are not specified
+by the initial decision.
+
+### Initial role-to-permission mapping
+
+| Role | `transactions:read` | `transactions:write` |
+| --- | --- | --- |
+| Administrator | Yes | Yes |
+| Developer | Yes | Yes, development/test only |
+| Data Engineer | Yes | No |
+| Risk Analyst | Yes | No |
+| Finance Analyst | Yes | No |
+| Read-only Viewer | Yes | No |
+
+The Developer role must not grant write permission in production. This mapping
+applies only to the transaction API endpoints in the current scope. Additional
+product capabilities require separate permission design and review.
 
 ## Error and traceability contract
 
@@ -116,7 +166,8 @@ Errors use the existing FinStream envelope:
   "error": {
     "code": "VALIDATION_ERROR",
     "message": "The request is invalid.",
-    "correlation_id": "22222222-2222-4222-8222-222222222222"
+    "correlation_id": "22222222-2222-4222-8222-222222222222",
+    "details": []
   }
 }
 ```
@@ -189,22 +240,33 @@ request values.
   with the later PostgreSQL operational-data task; the API foundation defines
   the interface and tests behavior using mocks.
 
-## Shared stub behavior
+## Verifier configuration and dependency injection
 
-`finstream_api.security.dependencies.require_permissions` is a FastAPI-compatible
-dependency factory. Until the identity implementation replaces the stub, invoking
-the returned dependency raises `SecurityNotConfiguredError`. The API integration
-must map this exception to a safe `503` error response. It must not be treated as
-an authenticated principal or silently allow access.
+The API reads `FINSTREAM_AUTH_PUBLIC_KEYS_DIR` as the directory containing the
+JWT public verification keys. Each `*.pem` file must contain an RSA public key
+of at least 2048 bits. The filename stem is the required JWT `kid`; for example,
+`dev-key-2026-01.pem` is selected by a token with `kid` equal to
+`dev-key-2026-01`. Multiple public keys may be present during a controlled
+rotation overlap. Signing private keys are not used by the API and must remain
+outside the repository and public-key directory.
+See the [local JWT key guide](../development/transaction-api-local-jwt-keys.md)
+for the development file layout, generation method, and configuration check.
 
-API tests may override the returned dependency with a mocked `Principal` using
-FastAPI's `app.dependency_overrides`. The identity implementation is responsible
-for replacing the stub and testing the agreed `401` and `403` behavior.
+The application loads a configured verifier into application state and exposes
+it through a replaceable FastAPI dependency. If the verifier is absent or its
+configuration cannot be loaded, protected operations fail closed with
+`503 SECURITY_NOT_CONFIGURED`; they are never treated as anonymous or
+implicitly authorized. The development verifier is disabled in production.
+
+Tests may override the verifier dependency with a mock, or override the
+permission dependency with a test `Principal` when testing API behavior
+independently of authentication. Authentication tests must exercise the
+verifier dependency and confirm the agreed `401` and `403` behavior.
 
 ## Decisions not defined by this interface
 
-- Bearer-token format, issuer, signature/claim validation, and key management.
-- Mapping human roles to `transactions:read` and `transactions:write`.
+- Production identity-provider integration and production token/key configuration
+  (a separate ADR is required).
 - Transaction event pagination details.
 
 Changes to this interface require agreement from both API and identity owners.

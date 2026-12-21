@@ -28,3 +28,23 @@ class SecurityNotConfiguredError(RuntimeError):
 
     def __init__(self) -> None:
         super().__init__(self.safe_message)
+
+
+class UnauthenticatedError(RuntimeError):
+    """Raised when a request has no valid bearer credentials."""
+
+    error_code = "UNAUTHENTICATED"
+    safe_message = "Authentication is required."
+
+    def __init__(self) -> None:
+        super().__init__(self.safe_message)
+
+
+class ForbiddenError(RuntimeError):
+    """Raised when a request is authenticated but not authorized."""
+
+    error_code = "FORBIDDEN"
+    safe_message = "The request is not permitted."
+
+    def __init__(self) -> None:
+        super().__init__(self.safe_message)

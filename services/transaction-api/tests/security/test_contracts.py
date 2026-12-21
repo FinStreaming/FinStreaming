@@ -4,9 +4,9 @@ import pytest
 
 from finstream_api.security import (
     Principal,
-    SecurityNotConfiguredError,
     require_permissions,
 )
+from finstream_api.security.contracts import ForbiddenError
 
 
 def test_principal_has_immutable_authorization_attributes() -> None:
@@ -33,8 +33,24 @@ def test_require_permissions_requires_permission_names() -> None:
         require_permissions(" ")
 
 
-def test_unconfigured_dependency_fails_closed() -> None:
-    dependency = require_permissions("transactions:write")
+def test_permission_dependency_returns_principal_with_all_permissions() -> None:
+    dependency = require_permissions("transactions:read", "transactions:write")
+    principal = Principal(
+        subject="user-123",
+        roles={"Administrator"},
+        permissions={"transactions:read", "transactions:write"},
+    )
 
-    with pytest.raises(SecurityNotConfiguredError):
-        asyncio.run(dependency())
+    assert asyncio.run(dependency(principal)) is principal
+
+
+def test_permission_dependency_rejects_missing_permission() -> None:
+    dependency = require_permissions("transactions:read", "transactions:write")
+    principal = Principal(
+        subject="user-123",
+        roles={"Risk Analyst"},
+        permissions={"transactions:read"},
+    )
+
+    with pytest.raises(ForbiddenError):
+        asyncio.run(dependency(principal))
