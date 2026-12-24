@@ -10,6 +10,7 @@ def test_settings_use_defaults(monkeypatch):
     # raising=False means deletion is allowed even if a variable is already absent.
     monkeypatch.delenv("FINSTREAM_APP_NAME", raising=False)
     monkeypatch.delenv("FINSTREAM_ENVIRONMENT", raising=False)
+    monkeypatch.delenv("FINSTREAM_AUTH_PUBLIC_KEYS_DIR", raising=False)
 
     # Create settings after clearing the variables so defaults are loaded.
     settings = Settings()
@@ -32,3 +33,27 @@ def test_settings_read_environment_variables(monkeypatch):
     # Confirm both environment values override the declared defaults.
     assert settings.app_name == "FinStream Test API"
     assert settings.environment == "test"
+
+
+def test_settings_read_auth_public_keys_dir(monkeypatch, tmp_path):
+    """Verify FINSTREAM_AUTH_PUBLIC_KEYS_DIR environment variable is read correctly."""
+    # Temporarily set the environment variable to a temporary directory path.
+    monkeypatch.setenv("FINSTREAM_AUTH_PUBLIC_KEYS_DIR", str(tmp_path))
+
+    # Settings reads the current environment when this instance is created.
+    settings = Settings()
+
+    # Confirm the auth_public_keys_dir value matches the temporary directory path.
+    assert settings.auth_public_keys_dir == tmp_path
+
+
+def test_auth_public_keys_dir_default_to_none(monkeypatch):
+    """Verify auth_public_keys_dir defaults to None when no environment variable is set."""
+    # Remove the environment variable if it exists.
+    monkeypatch.delenv("FINSTREAM_AUTH_PUBLIC_KEYS_DIR", raising=False)
+
+    # Create settings after clearing the variable so the default is used.
+    settings = Settings()
+
+    # Confirm the auth_public_keys_dir value is None.
+    assert settings.auth_public_keys_dir is None
