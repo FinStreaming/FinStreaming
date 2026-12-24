@@ -192,7 +192,7 @@ def test_invalid_roles_are_rejected(signing_key, verifier, roles):
 def test_unsupported_algorithm_is_rejected(signing_key, verifier):
     token = jwt.encode(
         _default_claims(),
-        "unit-test-only-signing-value",
+        "unit-test-only-signing-value-with-at-least-32-bytes",
         algorithm="HS256",
         headers={"kid": "test-key"},
     )
