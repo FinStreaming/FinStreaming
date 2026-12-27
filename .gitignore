@@ -12,6 +12,9 @@ ENV/
 .env.*
 !.env.example
 
+# Local signing keys; public verification keys may be committed
+/local-keys/private/
+
 # Packaging and build output
 .Python
 build/
