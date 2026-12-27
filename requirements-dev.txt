@@ -12,4 +12,5 @@ pytest==9.2.0
 pytest-cov==7.1.0
 coverage==7.18.0
 httpx2==2.18.1
-testcontainers[postgresql]==4.16.0
+testcontainers[postgres]==4.16.0
+jsonschema==4.26.0
